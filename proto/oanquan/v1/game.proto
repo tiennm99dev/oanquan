@@ -1,0 +1,443 @@
+// The ô ăn quan wire contract.
+//
+// This file is the single source of truth for everything crossing the
+// WebSocket. Both the Go server and the JavaScript client are generated from
+// it; neither side hand-writes a message type. Every frame is a binary
+// protobuf message: there is no JSON fallback and no text frame.
+//
+// Compatibility rules, because a deployed client outlives a deploy:
+//   - changes are additive only;
+//   - a removed field's tag goes to `reserved`, never to another field;
+//   - Hello.protocol_version lets the server refuse an incompatible client
+//     with a readable error instead of failing to decode.
+//
+// The client holds no game rules. Everything it needs to decide what to enable
+// or draw arrives here: legal squares in Position, every visible change as a
+// Step, and the verdict in GameOver.
+syntax = "proto3";
+
+package oanquan.v1;
+
+option go_package = "github.com/tiennm99dev/oanquan/server/gen/oanquan/v1;oanquanv1";
+
+// Difficulty selects the bot's strategy in a vs-bot game.
+enum Difficulty {
+  DIFFICULTY_UNSPECIFIED = 0;
+  DIFFICULTY_EASY = 1;
+  DIFFICULTY_MEDIUM = 2;
+  DIFFICULTY_HARD = 3;
+}
+
+// Seat is one side of the board. SEAT_A owns squares 1 to 5 and SEAT_B owns
+// squares 7 to 11. Squares 0 and 6 are quan squares and belong to neither.
+enum Seat {
+  SEAT_UNSPECIFIED = 0;
+  SEAT_A = 1;
+  SEAT_B = 2;
+}
+
+// Direction is the sowing direction, fixed for a whole turn. DIRECTION_CCW
+// walks upward through the square numbers and DIRECTION_CW downward.
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_CCW = 1;
+  DIRECTION_CW = 2;
+}
+
+// GameMode says which kind of room a game runs in.
+enum GameMode {
+  GAME_MODE_UNSPECIFIED = 0;
+  GAME_MODE_BOT = 1;
+  // One socket acting for whichever seat is on turn.
+  GAME_MODE_LOCAL = 2;
+  GAME_MODE_ONLINE = 3;
+}
+
+// StepKind says what one Step does. See Step for what its other fields mean
+// under each kind.
+enum StepKind {
+  STEP_KIND_UNSPECIFIED = 0;
+  STEP_KIND_LIFT = 1;
+  STEP_KIND_DROP = 2;
+  STEP_KIND_CAPTURE = 3;
+  STEP_KIND_SPREAD = 4;
+}
+
+// GameEndReason says how a finished game ended. Every reason but
+// GAME_END_REASON_OPPONENT_LEFT goes to the normal count, where the higher net
+// wins and equal nets draw.
+enum GameEndReason {
+  GAME_END_REASON_UNSPECIFIED = 0;
+  // Both quan stones were captured.
+  GAME_END_REASON_BOTH_QUAN_CAPTURED = 1;
+  // A row was empty and the two captured stocks could not fill it.
+  GAME_END_REASON_NO_SUPPLY = 2;
+  // A position occurred for the third time.
+  GAME_END_REASON_REPETITION = 3;
+  // Sixty consecutive turns passed with no capture and no spread.
+  GAME_END_REASON_NO_PROGRESS = 4;
+  // The game reached 500 total turns.
+  GAME_END_REASON_TURN_LIMIT = 5;
+  // A player left a running game. The one who stayed wins whatever the count
+  // says, so the nets in GameOver are a breakdown and not a verdict.
+  GAME_END_REASON_OPPONENT_LEFT = 6;
+}
+
+// RejectReason says why a PlayMove was not accepted. It is deliberately a
+// separate type from the errors in the rules package: the wire contract must
+// not change every time the engine is refactored.
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_NOT_YOUR_TURN = 1;
+  // PlayMove.turn_seq was not the current one.
+  REJECT_REASON_STALE_TURN = 2;
+  // Not a non-empty square in the mover's row, or not a known direction.
+  REJECT_REASON_ILLEGAL_MOVE = 3;
+  REJECT_REASON_GAME_OVER = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Client -> server
+// ---------------------------------------------------------------------------
+
+// Hello opens a session. nickname is a *request*: the server sanitizes it and
+// reports what it actually stored in Welcome.accepted_nickname.
+message Hello {
+  uint32 protocol_version = 1;
+  // Empty on a fresh session; a token from a previous Welcome to resume one.
+  string resume_token = 2;
+  string nickname = 3;
+}
+
+message StartBotGame {
+  Difficulty difficulty = 1;
+}
+
+// StartLocalGame opens a same-device room: one connection plays both seats.
+message StartLocalGame {}
+
+message CreateRoom {}
+
+message JoinRoom {
+  string room_code = 1;
+}
+
+// PlayMove carries the turn it was chosen for. The server rejects a turn_seq
+// that is not the current one, which makes a double-submit or a move racing the
+// clock detectable rather than silently applied.
+message PlayMove {
+  uint32 square = 1;
+  Direction direction = 2;
+  uint32 turn_seq = 3;
+}
+
+// SetReady is a guest declaring themselves ready, or taking it back.
+//
+// Only guests have a readiness to set. The owner's is implied by StartGame:
+// asking for the game to begin is the same statement, and a second flag they
+// would always have to set first buys nothing.
+message SetReady {
+  bool ready = 1;
+}
+
+// StartGame is the owner beginning the game the lobby has agreed on. It is
+// refused unless the guest is seated, connected and ready.
+message StartGame {}
+
+// LeaveRoom gives up a seat without dropping the connection, which is what
+// makes a room outlive one game rather than one visit. Refused while the
+// sender is ready: unreadying first is the deliberate friction. During a running
+// game it is a forfeit.
+message LeaveRoom {}
+
+// SendChat is one line of text from a seated player to the other.
+message SendChat {
+  string text = 1;
+}
+
+// Ping echoes the client clock so Pong can expose the offset between the two.
+message Ping {
+  int64 client_time_ms = 1;
+}
+
+// QuickMatch asks to be paired with the next stranger who asks the same. The
+// two are seated in an ordinary room whose first game starts by itself; from
+// then on it is a room like any other. CancelQuickMatch leaves the queue.
+// Both are answered with QuickMatchStatus.
+message QuickMatch {}
+
+message CancelQuickMatch {}
+
+message ClientMessage {
+  oneof payload {
+    Hello hello = 1;
+    StartBotGame start_bot_game = 2;
+    StartLocalGame start_local_game = 3;
+    CreateRoom create_room = 4;
+    JoinRoom join_room = 5;
+    PlayMove play_move = 6;
+    Ping ping = 7;
+    SetReady set_ready = 8;
+    StartGame start_game = 9;
+    LeaveRoom leave_room = 10;
+    SendChat send_chat = 11;
+    QuickMatch quick_match = 12;
+    CancelQuickMatch cancel_quick_match = 13;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Server -> client
+// ---------------------------------------------------------------------------
+
+message Welcome {
+  string session_id = 1;
+  string resume_token = 2;
+  uint32 protocol_version = 3;
+  // What the server stored after sanitizing Hello.nickname. The client must
+  // display this, not the string it sent.
+  string accepted_nickname = 4;
+}
+
+// Position is the whole board as the server holds it, and it is authoritative:
+// a client overwrites its board with this after every replay.
+message Position {
+  // Always 12 entries, in square index order. Quan stones are not in here.
+  repeated uint32 small = 1;
+  // Always 2 entries: the quan stone on square 0, then the one on square 6.
+  repeated bool has_quan = 2;
+  // Always 2 entries, [A, B], in points. A captured quan stone adds 10.
+  repeated uint32 captured = 3;
+  // Always 2 entries, [A, B]: stones borrowed so far, repaid at the final count.
+  repeated uint32 debt = 4;
+  Seat to_move = 5;
+  // The squares to_move may play, ascending. Both directions are always open on
+  // a legal square, so directions are not listed. Empty once the game is over.
+  // The client enables exactly these and derives nothing.
+  repeated uint32 legal_squares = 6;
+}
+
+// Step is one visible change to the board. A client replays a turn by applying
+// each step in order with plain arithmetic, and that lands on
+// TurnPlayed.position. A step says where stones go, so applying one takes no
+// knowledge of the rules:
+//
+//   - LIFT: square is emptied into the hand. count is the stones lifted.
+//   - DROP: square gains one stone from the hand. count is 1.
+//   - CAPTURE: square is emptied and seat's captured gains count, plus 10 when
+//     quan is true, which also removes that square's quan stone. count is small
+//     stones only.
+//   - SPREAD: square gains one stone. count is 1. borrowed is 0 when it came from
+//     seat's own captured. borrowed is 1 when it came from the opponent's
+//     captured, which also adds one to seat's debt. A whole spread is one SPREAD
+//     step per square of the row, five in all, so the client never needs to know
+//     which squares form a row. Seat's own stones are used first, so the borrowed
+//     steps come last.
+//
+// seat is set on CAPTURE, where it is the taker, and on SPREAD, where it is the
+// spreader. It is SEAT_UNSPECIFIED on LIFT and DROP, and quan and borrowed are
+// zero wherever they are not described above.
+message Step {
+  StepKind kind = 1;
+  uint32 square = 2;
+  uint32 count = 3;
+  bool quan = 4;
+  Seat seat = 5;
+  uint32 borrowed = 6;
+  // When to apply this step, as an offset from the start of this turn's replay.
+  // Offsets never fall. The server computes them, so no client holds a table of
+  // durations and the clock cannot disagree with the screen.
+  uint32 at_ms = 7;
+}
+
+// PlayerInfo is one side of a running game, rendered for one recipient.
+message PlayerInfo {
+  Seat seat = 1;
+  // Always server-sanitized, as everywhere another player's name appears.
+  string name = 2;
+  bool is_me = 3;
+  // False while this player is inside their reconnect window.
+  bool connected = 4;
+}
+
+// GameStarted opens a game, and it is also the snapshot sent on resume: there is
+// no trace replay after a resume, so a client clears its queue and renders this.
+message GameStarted {
+  GameMode mode = 1;
+  // The recipient's seat. SEAT_UNSPECIFIED in same-device mode, which tells the
+  // client to enable input for whichever side is on turn and not rotate the
+  // board.
+  Seat your_seat = 2;
+  Position position = 3;
+  uint32 turn_seq = 4;
+  // Absolute server timestamp. 0 when no clock runs.
+  int64 deadline_unix_ms = 5;
+  // 0 when no clock runs.
+  uint32 turn_limit_ms = 6;
+  repeated PlayerInfo players = 7;
+}
+
+// TurnPlayed is one accepted move. It goes unchanged to every connected seat.
+message TurnPlayed {
+  Seat seat = 1;
+  uint32 square = 2;
+  Direction direction = 3;
+  // True when the clock played this move rather than the player.
+  bool auto = 4;
+  // The move, then any spread by the next player, whose turn begins with it.
+  repeated Step steps = 5;
+  // How long the replay lasts. It runs past the last step's at_ms by that step's
+  // own duration, and is capped, so a very long turn plays faster.
+  uint32 animation_ms = 6;
+  // The authoritative result, with the next player to move and their legal
+  // squares.
+  Position position = 7;
+  uint32 turn_seq = 8;
+  // Absolute server timestamp, after this replay and any still queued have had
+  // their time. 0 when no clock runs or when the game is over.
+  int64 deadline_unix_ms = 9;
+}
+
+// MoveRejected refuses a PlayMove and reports the current sequence.
+message MoveRejected {
+  RejectReason reason = 1;
+  uint32 turn_seq = 2;
+}
+
+// SeatResult is one seat's final count. net = captured + row - debt + the
+// opponent's debt, so the breakdown adds up, and it lies in 0 to 70.
+message SeatResult {
+  // Points in hand when the game ended.
+  uint32 captured = 1;
+  // Small stones on the seat's own row when the game ended.
+  uint32 row = 2;
+  // What this seat actually pays: mutual debts net off first, and the amount is
+  // capped at what the seat holds.
+  uint32 debt = 3;
+  uint32 net = 4;
+}
+
+// GameOver is the final count. winner carries the verdict, so a client never
+// compares nets: a forfeit's winner can have the lower net.
+message GameOver {
+  GameEndReason reason = 1;
+  // SEAT_UNSPECIFIED means a draw.
+  Seat winner = 2;
+  SeatResult a = 3;
+  SeatResult b = 4;
+  // In points: small stones in quan squares plus 10 per quan stone on the board.
+  // These belong to nobody, and a.net + b.net + uncounted is always 70.
+  uint32 uncounted = 5;
+}
+
+// QuickMatchStatus is where the sender stands with the queue: queued after a
+// QuickMatch, not queued after a CancelQuickMatch or once a room has seated
+// them. The RoomState that follows is the match itself.
+message QuickMatchStatus {
+  bool queued = 1;
+}
+
+// ServerError.code is a UI key such as "room_not_found", never prose: all
+// Vietnamese copy lives in the frontend so it stays in one place.
+message ServerError {
+  string code = 1;
+  string message = 2;
+}
+
+message Pong {
+  int64 client_time_ms = 1;
+  int64 server_time_ms = 2;
+}
+
+// PlayerSlot is one seat in the room, rendered for one recipient.
+//
+// The recipient's own row is in the list like everybody else's, marked by
+// is_me. That is deliberately the only way to find yourself: a separate
+// i_am_owner alongside an is_owner in the list would be two encodings of one
+// fact, and two ways for a client to disagree with the server.
+message PlayerSlot {
+  // Stable for as long as this player holds the seat. Not stable across a
+  // seat being vacated and refilled, which is exactly when a name stops
+  // meaning the same person too.
+  string player_id = 1;
+  // Always server-sanitized, as everywhere else another player's name appears.
+  string name = 2;
+  bool is_me = 3;
+  bool is_owner = 4;
+  // Always false for the owner, whose readiness is StartGame itself.
+  bool ready = 5;
+  // False while this player is inside their reconnect window.
+  bool connected = 6;
+}
+
+// RoomState is the whole room, rendered for one recipient, and it is the only
+// thing the lobby screen is built from. Sent on every change a player could
+// see (a seat filled or freed, a readiness set, an owner promoted, somebody
+// dropping or coming back) and again on resume, so a client that missed a
+// frame recovers by being told the state rather than by replaying the events
+// that led to it.
+//
+// It describes the room, not the game, so it is meaningful during one too:
+// while a game runs this is what carries presence, which is why there is no
+// separate message for a player disconnecting.
+message RoomState {
+  string room_code = 1;
+  // Whether StartGame would be accepted right now. The server decides this
+  // because it owns every condition that feeds it.
+  bool can_start = 2;
+  // Everyone seated, in seat order. Always includes the recipient, marked is_me.
+  repeated PlayerSlot players = 3;
+  // How many seats the room has and how many players a game needs. Sent
+  // rather than compiled in, so the lobby draws whatever the server allows.
+  uint32 max_players = 4;
+  uint32 min_players = 5;
+  // How long a seat is held for a player who has dropped. The client counts
+  // down against it for anybody whose connected is false; the server still
+  // decides when the seat is actually forfeit.
+  uint32 grace_ms = 6;
+}
+
+// ChatMessage is one line as one recipient sees it. from_me is the only field
+// that differs by recipient, and it is what lets the client style its own words
+// without matching names.
+message ChatMessage {
+  bool from_me = 1;
+  // Server-sanitized, as everywhere a name is shown. Empty when the author has
+  // left the room: the seat they spoke from may be somebody else's now, and a
+  // name outlives neither. The client labels an empty author itself.
+  string author = 2;
+  string text = 3;
+  // Server clock. The client renders it; it never orders by its own clock.
+  int64 sent_unix_ms = 4;
+  // Which seat spoke, so the client can colour a line by its author instead
+  // of by matching display names. Cleared with the author for a line whose
+  // seat has been vacated.
+  string player_id = 5;
+}
+
+// ChatHistory is the whole panel, oldest first, sent when a player is seated in
+// a room or resumes into one. A snapshot rather than a replayed stream, for the
+// same reason RoomState is one: a client that missed frames is correct again
+// from the next one instead of having to catch up on events.
+//
+// Scoped to the recipient: it carries only what was said while they held their
+// seat, which is why it is built per seat rather than broadcast.
+message ChatHistory {
+  repeated ChatMessage messages = 1;
+}
+
+message ServerMessage {
+  oneof payload {
+    Welcome welcome = 1;
+    GameStarted game_started = 2;
+    TurnPlayed turn_played = 3;
+    MoveRejected move_rejected = 4;
+    GameOver game_over = 5;
+    ServerError error = 6;
+    Pong pong = 7;
+    RoomState room_state = 8;
+    ChatMessage chat_message = 9;
+    ChatHistory chat_history = 10;
+    QuickMatchStatus quick_match_status = 11;
+  }
+}
