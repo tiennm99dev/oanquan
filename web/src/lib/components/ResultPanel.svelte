@@ -193,6 +193,7 @@
 	thead th {
 		font-size: var(--text-2);
 		font-weight: 600;
+		white-space: nowrap;
 	}
 
 	tbody th {
