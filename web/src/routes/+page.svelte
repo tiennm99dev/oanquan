@@ -81,10 +81,7 @@
 		width: 100%;
 		aspect-ratio: 700 / 280;
 		border-radius: 26px 22px 28px 20px / 22px 28px 20px 26px;
-		background:
-			radial-gradient(ellipse at 28% 18%, var(--earth-1), transparent 65%),
-			radial-gradient(ellipse at 78% 88%, var(--earth-3), transparent 70%),
-			var(--earth-2);
+		background: var(--ground);
 		box-shadow:
 			inset 0 0 26px rgb(20 10 2 / 60%),
 			var(--shadow);

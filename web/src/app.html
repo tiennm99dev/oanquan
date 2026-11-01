@@ -18,6 +18,12 @@
 		<title>Ô ăn quan</title>
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" />
 		<!--
+			The yard under the board and the home hero. This page has no markup until
+			the script runs, so a link added from a component would be no earlier than
+			the board asking for the file itself, and the first paint would be bare.
+		-->
+		<link rel="preload" as="image" type="image/webp" href="%sveltekit.assets%/art/ground.webp" />
+		<!--
 			Applied before the first paint. Reading the theme inside a component
 			would run after the document is already on screen, which is exactly
 			the flash of the wrong palette this avoids. Kept inline and tiny for

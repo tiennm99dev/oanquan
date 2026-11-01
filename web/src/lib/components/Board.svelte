@@ -69,10 +69,8 @@
 
 <style>
 	/*
-	 * Packed earth, swept but never smooth: two scales of noise over a warm
-	 * gradient. The noise is an inline SVG so there is no image to fetch. The
-	 * outline is not a rectangle, because nobody chalks a game onto a rectangle
-	 * of ground.
+	 * Packed earth, swept but never smooth. The outline is not a rectangle,
+	 * because nobody chalks a game onto a rectangle of ground.
 	 */
 	.board {
 		position: relative;
@@ -80,11 +78,7 @@
 		width: 100%;
 		aspect-ratio: 700 / 280;
 		border-radius: 26px 22px 28px 20px / 22px 28px 20px 26px;
-		background-color: var(--earth-2);
-		background-image:
-			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3'/%3E%3CfeColorMatrix values='0 0 0 0 .12 0 0 0 0 .07 0 0 0 0 .03 0 0 0 .75 -.12'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E"),
-			radial-gradient(ellipse at 28% 18%, var(--earth-1), transparent 65%),
-			radial-gradient(ellipse at 78% 88%, var(--earth-3), transparent 70%);
+		background: var(--ground);
 		box-shadow:
 			inset 0 0 26px rgb(20 10 2 / 60%),
 			var(--shadow);
