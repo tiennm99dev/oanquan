@@ -232,8 +232,8 @@ func newRoom(h *hub, code, mode string) *room {
 }
 
 // solo reports whether this room has one person in it: a bot or same-device
-// room. Such a room has no lobby and no conversation, closes with its game, and
-// is bounded by the idle window instead of a clock.
+// room. Such a room has no lobby and no conversation, closes soon after its game,
+// and is bounded by the idle window instead of a clock.
 func (r *room) solo() bool { return r.mode != roomModePvP }
 
 // send hands a message to the room without ever blocking the caller.
@@ -302,7 +302,7 @@ func (r *room) run() {
 	// still ahead of it and the seats can be told.
 	defer r.recoverPanic()
 
-	var turnTimer, graceTimer, idleTimer *time.Timer
+	var turnTimer, graceTimer, idleTimer, replayTimer *time.Timer
 	stop := func(t *time.Timer) {
 		if t != nil {
 			t.Stop()
@@ -312,6 +312,7 @@ func (r *room) run() {
 		stop(turnTimer)
 		stop(graceTimer)
 		stop(idleTimer)
+		stop(replayTimer)
 	}()
 
 	// resetTurnTimer rebuilds the deadline timer after anything that changes whose
@@ -353,7 +354,7 @@ func (r *room) run() {
 	}
 
 	for {
-		var turnC, graceC, idleC <-chan time.Time
+		var turnC, graceC, idleC, replayC <-chan time.Time
 		if turnTimer != nil {
 			turnC = turnTimer.C
 		}
@@ -362,6 +363,9 @@ func (r *room) run() {
 		}
 		if idleTimer != nil {
 			idleC = idleTimer.C
+		}
+		if replayTimer != nil {
+			replayC = replayTimer.C
 		}
 
 		select {
@@ -421,6 +425,10 @@ func (r *room) run() {
 			// closed rather than watching their buttons stop working.
 			r.broadcastError(codeRoomIdleClosed)
 			return
+
+		case <-replayC:
+			// The last replay has finished on screen. The check below decides.
+			replayTimer = nil
 		}
 
 		// A handler ended the room. Whatever else is queued goes to refusePending.
@@ -447,10 +455,19 @@ func (r *room) run() {
 			}
 		}
 
-		// A solo room is its game: there is no lobby to return to and nobody to
-		// wait for, so it closes with the last move.
+		// A solo room is its game, so it closes once the result can no longer be
+		// asked for again: not while the last move is still replaying on screen,
+		// when a reload would otherwise land in a room that has gone, and not
+		// while a dropped player's reconnect window is open.
 		if r.solo() && r.game != nil && r.game.Over() {
-			return
+			_, holding := r.nextGraceExpiry()
+			replaying := time.Until(r.animEnd)
+			if !holding && replaying <= 0 {
+				return
+			}
+			if replaying > 0 && replayTimer == nil {
+				replayTimer = time.NewTimer(replaying)
+			}
 		}
 		// Everyone has left, or the last reconnect window ran out. Nothing is
 		// coming that could fill the room again, because a joiner needs a code the

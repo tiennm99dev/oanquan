@@ -1,11 +1,13 @@
 package wsapi
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	pb "github.com/tiennm99dev/oanquan/server/gen/oanquan/v1"
+	"github.com/tiennm99dev/oanquan/server/internal/bot"
 	"github.com/tiennm99dev/oanquan/server/internal/rules"
 	"google.golang.org/protobuf/proto"
 )
@@ -304,6 +306,117 @@ func TestSoloResumeRestoresTheGame(t *testing.T) {
 			}
 			back.quietUntilPong("room_state", "error")
 		})
+	}
+}
+
+// slowBot makes a game's bot wait before it answers, so a test has a moment in which
+// the player can drop out while it thinks.
+func slowBot(delay time.Duration) func(*Server) {
+	return func(s *Server) {
+		s.hub.newStrategy = func(d bot.Difficulty, rng *rand.Rand) (bot.Strategy, error) {
+			strategy, err := bot.New(d, rng)
+			if err != nil {
+				return nil, err
+			}
+			return pausedFor{strategy, delay}, nil
+		}
+	}
+}
+
+type pausedFor struct {
+	bot.Strategy
+	delay time.Duration
+}
+
+func (p pausedFor) ThinkingDelay() time.Duration { return p.delay }
+
+// TestSoloResumeDuringTheLastReplayShowsTheResult: the last move resolves at once on
+// the server while the client replays it for seconds, so a reload in that time has
+// to find the room still there, with the result.
+func TestSoloResumeDuringTheLastReplayShowsTheResult(t *testing.T) {
+	for _, tc := range soloModes {
+		t.Run(tc.name, func(t *testing.T) {
+			api, url := newTestServer(t, Config{GraceFor: 5 * time.Second, AnimationScale: 1},
+				instantBots, startFrom(oneMoveFromEnd()))
+			c := dial(t, url)
+			welcome := c.hello("Người chơi")
+			tc.start(c)
+			start := c.await("game_started").GetGameStarted()
+			c.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
+			live := c.await("game_over").GetGameOver()
+
+			_ = c.conn.Close(websocket.StatusAbnormalClosure, "")
+
+			back := resumeAs(t, url, "Người chơi", welcome.GetResumeToken())
+			final, over := awaitResultReplay(t, back)
+			if !proto.Equal(over, live) {
+				t.Errorf("replayed %v, the game ended %v", over, live)
+			}
+			if final.GetMode() != start.GetMode() {
+				t.Errorf("the replay's mode is %v, want %v", final.GetMode(), start.GetMode())
+			}
+			// The result has been read and the replay is the only thing left, so
+			// the room still closes on its own.
+			awaitNoRooms(t, api, "a finished solo room after its result was replayed")
+		})
+	}
+}
+
+// TestSoloResultSurvivesADropWhileTheBotThinks: the bot's reply ends the game while
+// nobody is connected, and the player comes back inside the window to read it.
+func TestSoloResultSurvivesADropWhileTheBotThinks(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 5 * time.Second},
+		slowBot(300*time.Millisecond), startFrom(oneMoveFromEndFor(rules.SeatB)))
+	c := dial(t, url)
+	welcome := c.hello("Người chơi")
+	c.startBot(pb.Difficulty_DIFFICULTY_EASY)
+	c.await("game_started")
+
+	_ = c.conn.Close(websocket.StatusAbnormalClosure, "")
+	time.Sleep(600 * time.Millisecond) // the bot answers, and the game ends
+
+	back := resumeAs(t, url, "Người chơi", welcome.GetResumeToken())
+	if _, over := awaitResultReplay(t, back); over.GetReason() == pb.GameEndReason_GAME_END_REASON_OPPONENT_LEFT {
+		t.Errorf("the dropped player was told they forfeited: %v", over)
+	}
+}
+
+// TestFinishedSoloRoomClosesOnLeave: leaving says nobody will come back for the result,
+// so the room does not wait out the replay it was held open for.
+func TestFinishedSoloRoomClosesOnLeave(t *testing.T) {
+	api, url := newTestServer(t, Config{GraceFor: 30 * time.Second, AnimationScale: 1},
+		instantBots, startFrom(oneMoveFromEnd()))
+	c := dial(t, url)
+	c.hello("Người chơi")
+	c.startLocal()
+	start := c.await("game_started").GetGameStarted()
+	c.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
+	c.await("game_over")
+
+	c.leaveRoom()
+	awaitNoRooms(t, api, "a finished solo room its player left")
+}
+
+// TestNewGameClosesAFinishedSoloRoomStillReplaying: "play again" pressed during the
+// wait must not leave the old room holding a slot.
+func TestNewGameClosesAFinishedSoloRoomStillReplaying(t *testing.T) {
+	api, url := newTestServer(t, Config{GraceFor: 30 * time.Second, AnimationScale: 1},
+		instantBots, startFrom(oneMoveFromEnd()))
+	c := dial(t, url)
+	c.hello("Người chơi")
+	c.startLocal()
+	start := c.await("game_started").GetGameStarted()
+	c.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
+	c.await("game_over")
+
+	c.startLocal()
+	c.await("game_started")
+	deadline := time.Now().Add(3 * time.Second)
+	for api.RoomCount() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := api.RoomCount(); got != 1 {
+		t.Errorf("rooms = %d after a new game, want only the new one", got)
 	}
 }
 

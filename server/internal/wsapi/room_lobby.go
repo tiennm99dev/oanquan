@@ -182,12 +182,13 @@ func (r *room) handleLobby(m lobbyInput) {
 	}
 }
 
-// leaveSolo ends a solo room's game. The player on the way out still gets the
-// result, and the run loop closes the room behind it, since a solo room closes
-// with its game.
+// leaveSolo ends a solo room's game, if one is still running, and closes the room.
+// The player on the way out still gets the result, and asking to leave is the
+// proof that nobody is coming back to read it again.
 func (r *room) leaveSolo(sess *session) {
 	actor, _ := r.actorFor(sess)
 	r.forfeit(actor)
+	r.cancel()
 }
 
 // guestsReady reports whether every seat but the owner's has said yes. The

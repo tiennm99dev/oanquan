@@ -40,6 +40,13 @@ func (r *room) handleDisconnect(m disconnectInput) {
 	if s == nil || s.sess == nil || s.sess != m.sess {
 		return
 	}
+	// A live connection that left a finished solo room has opened another game, so
+	// nobody will come back for this one. A dropped connection might: it is held
+	// like any other, so a reload can still read the result.
+	if r.solo() && m.sess.ctx.Err() == nil && r.game != nil && r.game.Over() {
+		r.cancel()
+		return
+	}
 	r.holdSeat(s)
 }
 

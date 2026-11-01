@@ -46,8 +46,9 @@
 
 	function teardown() {
 		// A game still running has to be given up, or its room would idle on with
-		// nobody at the board.
-		if (game.state.phase === 'playing') send(leaveRoom());
+		// nobody at the board. A finished one is held open for a reload to read its
+		// result, and this says nobody is coming back for it.
+		if (game.state.phase !== 'idle') send(leaveRoom());
 		session.cancel();
 		disconnect();
 		game.leave();
