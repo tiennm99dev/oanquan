@@ -1,0 +1,199 @@
+package wsapi
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	pb "github.com/tiennm99dev/oanquan/server/gen/oanquan/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// TestRoomCapRefusesTheNextRoom bounds live rooms across the process, not per
+// connection: a fleet of connections each under its own limiter must still
+// hit a ceiling.
+func TestRoomCapRefusesTheNextRoom(t *testing.T) {
+	_, url := newTestServer(t, Config{MaxRooms: 2})
+
+	for range 2 {
+		c := dial(t, url)
+		c.hello("Chủ phòng")
+		c.createRoom()
+		c.await("room_state")
+	}
+
+	third := dial(t, url)
+	third.hello("Người thứ ba")
+	third.createRoom()
+	if got := third.await("error").GetError().GetCode(); got != "server_full" {
+		t.Errorf("error code = %q, want server_full", got)
+	}
+}
+
+// TestConnectionCapRefusesBeforeUpgrade: the refusal is an HTTP status a
+// client can read, and it costs the server no socket.
+func TestConnectionCapRefusesBeforeUpgrade(t *testing.T) {
+	_, url := newTestServer(t, Config{MaxConnections: 1})
+
+	first := dial(t, url)
+	first.hello("Một")
+
+	_, resp, err := websocket.Dial(t.Context(), url+"/ws", nil)
+	if err == nil {
+		t.Fatal("second connection was accepted past the cap")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 before the upgrade, got %v (err %v)", resp, err)
+	}
+}
+
+// TestPerIPConnectionCapRefusesBeforeUpgrade: off by default, on it refuses
+// the same way the global cap does — before the upgrade, so the client reads
+// an HTTP status rather than losing a socket it was never granted.
+func TestPerIPConnectionCapRefusesBeforeUpgrade(t *testing.T) {
+	_, url := newTestServer(t, Config{MaxConnectionsPerIP: 1})
+
+	first := dial(t, url)
+	first.hello("Một")
+
+	_, resp, err := websocket.Dial(t.Context(), url+"/ws", nil)
+	if err == nil {
+		t.Fatal("a second connection from the same address was accepted past the per-IP cap")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 before the upgrade, got %v (err %v)", resp, err)
+	}
+}
+
+// TestPerIPConnectionCapIsOffByDefault: a zero MaxConnectionsPerIP must not
+// refuse anything — most players share an address behind one NAT egress, and
+// the cap defaults off for exactly that reason.
+func TestPerIPConnectionCapIsOffByDefault(t *testing.T) {
+	_, url := newTestServer(t, Config{})
+
+	for range 3 {
+		c := dial(t, url)
+		c.hello("Người chơi")
+	}
+}
+
+// TestPerIPConnectionCapReleasesOnDisconnect: the slot a closed connection
+// held must be free for the next one, or the cap would starve an address
+// permanently after its first burst of reconnects.
+func TestPerIPConnectionCapReleasesOnDisconnect(t *testing.T) {
+	_, url := newTestServer(t, Config{MaxConnectionsPerIP: 1})
+
+	first := dial(t, url)
+	first.hello("Một")
+	_ = first.conn.Close(websocket.StatusNormalClosure, "")
+	settle()
+
+	second := dial(t, url)
+	second.hello("Hai")
+}
+
+// TestFrameFloodClosesTheConnection: a message that matches no dispatch arm
+// used to be free at line rate. Now every frame is metered before it is
+// decoded, and a flood is closed rather than throttled.
+func TestFrameFloodClosesTheConnection(t *testing.T) {
+	_, url := newTestServer(t, Config{})
+	c := dial(t, url)
+	c.hello("Người thử")
+
+	empty, _ := proto.Marshal(&pb.ClientMessage{})
+	for range frameBurst + 20 {
+		if err := c.conn.Write(c.ctx, websocket.MessageBinary, empty); err != nil {
+			return // closed on us mid-flood, which is the point
+		}
+	}
+	// Each frame within the burst is answered as unknown, so the close arrives
+	// after those replies rather than in place of them.
+	for range 2 * (frameBurst + 20) {
+		_, _, err := c.conn.Read(c.ctx)
+		if err != nil {
+			return
+		}
+	}
+	t.Error("connection survived a frame flood")
+}
+
+// TestClientIPTrustsOnlyConfiguredProxies covers the three shapes the limiter
+// key can take: no proxy configured, a trusted proxy carrying a forwarded
+// chain, and a forged header from a peer that is not a proxy.
+func TestClientIPTrustsOnlyConfiguredProxies(t *testing.T) {
+	req := func(remote, xff string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/ws", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+
+	plain := &Server{}
+	if got := plain.clientIP(req("203.0.113.9:4000", "10.0.0.1")); got != "203.0.113.9" {
+		t.Errorf("no proxies configured: got %q, want the peer", got)
+	}
+
+	s := &Server{proxies: parsePrefixes([]string{"127.0.0.1", "10.0.0.0/8", "not-an-address"})}
+	cases := []struct{ remote, xff, want string }{
+		// The proxy appended the client; the client forged nothing.
+		{"127.0.0.1:5000", "198.51.100.7", "198.51.100.7"},
+		// Two trusted hops behind the peer, then the client.
+		{"127.0.0.1:5000", "198.51.100.7, 10.1.2.3", "198.51.100.7"},
+		// The client forged a header; the proxy appended the real address
+		// after it, and the rightmost untrusted entry wins.
+		{"10.9.9.9:5000", "1.2.3.4, 198.51.100.7", "198.51.100.7"},
+		// A peer that is not a proxy is taken at its socket address, header
+		// or not.
+		{"203.0.113.9:4000", "198.51.100.7", "203.0.113.9"},
+		// A garbage hop falls back to the proxy itself rather than keying a
+		// bucket on whatever was typed.
+		{"127.0.0.1:5000", "not an ip", "127.0.0.1"},
+		// An IPv4-mapped peer still matches its IPv4 prefix.
+		{"[::ffff:127.0.0.1]:5000", "198.51.100.7", "198.51.100.7"},
+		// A client's key is the address it owns, whichever way it arrived.
+		{"[::ffff:203.0.113.9]:4000", "", "203.0.113.9"},
+		{"[2001:db8:1:2:aaaa::1]:4000", "", "2001:db8:1:2::/64"},
+		{"127.0.0.1:5000", "2001:db8:1:2:bbbb::7", "2001:db8:1:2::/64"},
+	}
+	for _, tc := range cases {
+		if got := s.clientIP(req(tc.remote, tc.xff)); got != tc.want {
+			t.Errorf("remote=%s xff=%q: got %q, want %q", tc.remote, tc.xff, got, tc.want)
+		}
+	}
+}
+
+// TestIdleRoomReleasesItsSeats: a room that closes on its idle clock must let
+// go of the connections still sitting in it, or they are stuck pointing at a
+// goroutine that has exited and can never be seated cleanly again.
+func TestIdleRoomReleasesItsSeats(t *testing.T) {
+	api, url := newTestServer(t, Config{IdleFor: 200 * time.Millisecond})
+	host := dial(t, url)
+	host.hello("Chủ phòng")
+	host.createRoom()
+	host.await("room_state")
+
+	if got := host.await("error").GetError().GetCode(); got != "room_idle_closed" {
+		t.Fatalf("error code = %q, want room_idle_closed", got)
+	}
+	settle()
+	if n := api.hub.roomCount(); n != 0 {
+		t.Fatalf("%d rooms still registered after the idle close", n)
+	}
+
+	// Released, not merely tolerated: it must not still point at the dead room,
+	// which would answer this as busy instead of as no room at all.
+	host.say("x")
+	if got := host.await("error").GetError().GetCode(); got != "not_in_a_room" {
+		t.Errorf("chat after the idle close returned %q, want not_in_a_room", got)
+	}
+
+	// The connection is free again: a second room opens and seats it.
+	host.createRoom()
+	if host.await("room_state").GetRoomState().GetRoomCode() == "" {
+		t.Error("could not be seated in a new room after the idle close")
+	}
+}
