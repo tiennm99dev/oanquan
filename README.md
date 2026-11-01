@@ -140,3 +140,6 @@ docker run -p 8080:8080 oanquan:latest
 ## License
 
 [Apache-2.0](./LICENSE). See [`NOTICE`](./NOTICE).
+
+Images and fonts have their own sources and licences, including AI-generated images and
+a font under the SIL OFL 1.1: see [`web/static/art/ATTRIBUTION.md`](./web/static/art/ATTRIBUTION.md).

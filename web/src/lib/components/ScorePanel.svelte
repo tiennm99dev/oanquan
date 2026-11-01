@@ -140,21 +140,22 @@
 		font-size: var(--text-4);
 	}
 
-	/* A shallow woven nia basket: a crosshatch of two bamboo tones in an oval. */
+	/* A shallow woven nia basket, in the same oval as its picture so the shadow
+	   stays inside the rim. */
 	.basket {
 		position: relative;
 		display: block;
 		flex: none;
-		width: 56px;
-		height: 38px;
-		border: 2px solid var(--tray-dark);
+		width: 60px;
+		height: 40px;
 		border-radius: 50%;
-		background-color: var(--tray);
-		background-image:
-			repeating-linear-gradient(45deg, rgb(70 42 12 / 28%) 0 2px, transparent 2px 6px),
-			repeating-linear-gradient(-45deg, rgb(255 235 190 / 18%) 0 2px, transparent 2px 6px);
-		box-shadow: inset 0 2px 5px rgb(40 22 5 / 55%);
+		background: url('/art/nia.webp') center / contain no-repeat;
+		box-shadow: inset 0 2px 5px rgb(40 22 5 / 35%);
 		--pebble-size: 11px;
+	}
+
+	:global([data-theme='dark']) .basket {
+		filter: brightness(0.85);
 	}
 
 	.basket .pebble {
