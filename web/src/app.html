@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="vi">
+	<head>
+		<meta charset="utf-8" />
+		<!--
+			interactive-widget=resizes-content so the on-screen keyboard shortens
+			100dvh instead of merely panning the view over it, which keeps the board
+			on screen while the chat field is open.
+		-->
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+		/>
+		<meta
+			name="description"
+			content="Trò chơi ô ăn quan: chơi với máy, đấu trực tuyến hoặc hai người trên cùng một máy."
+		/>
+		<title>Ô ăn quan</title>
+		<link rel="icon" href="%sveltekit.assets%/favicon.svg" />
+		<!--
+			Applied before the first paint. Reading the theme inside a component
+			would run after the document is already on screen, which is exactly
+			the flash of the wrong palette this avoids. Kept inline and tiny for
+			the same reason: an external file would be a second round trip.
+		-->
+		<script>
+			try {
+				const saved = localStorage.getItem('oanquan.theme');
+				const dark =
+					saved === 'dark' ||
+					(saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+				document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+			} catch {
+				document.documentElement.dataset.theme = 'light';
+			}
+		</script>
+		%sveltekit.head%
+	</head>
+	<body data-sveltekit-preload-data="hover">
+		<div style="display: contents">%sveltekit.body%</div>
+	</body>
+</html>

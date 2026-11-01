@@ -1,0 +1,21 @@
+# Go build output
+/oanquan-server
+/oanquan-server.exe
+*.test
+*.out
+
+# Node / SvelteKit
+web/node_modules/
+web/build/
+web/.svelte-kit/
+node_modules/
+
+# Playwright
+web/test-results/
+web/playwright-report/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
