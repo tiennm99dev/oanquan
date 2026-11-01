@@ -17,6 +17,72 @@ import (
 	"github.com/tiennm99dev/oanquan/server/internal/wsapi"
 )
 
+// TestWebSocketOutlivesTheHTTPDeadlines: those deadlines bound plain requests, and a
+// game runs far past them on a connection net/http has handed over.
+func TestWebSocketOutlivesTheHTTPDeadlines(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := wsapi.NewServer(t.Context(), wsapi.Config{TurnLimit: time.Second, GraceFor: time.Second})
+	t.Cleanup(api.Shutdown)
+
+	const deadline = 150 * time.Millisecond
+	srv := newHTTPServer(ln.Addr().String(), api)
+	srv.ReadTimeout, srv.WriteTimeout = deadline, deadline
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn := dialWhenUp(t, ctx, ln.Addr().String())
+	defer func() { _ = conn.CloseNow() }()
+
+	write := func(m *pb.ClientMessage) {
+		t.Helper()
+		raw, err := proto.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	write(&pb.ClientMessage{Payload: &pb.ClientMessage_Hello{Hello: &pb.Hello{
+		ProtocolVersion: wsapi.ProtocolVersion,
+		Nickname:        "Người chơi",
+	}}})
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read the welcome: %v", err)
+	}
+
+	time.Sleep(3 * deadline)
+
+	write(&pb.ClientMessage{Payload: &pb.ClientMessage_Ping{Ping: &pb.Ping{ClientTimeMs: 1}}})
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Errorf("the socket did not survive past the HTTP deadlines: %v", err)
+	}
+}
+
+// TestPlainHTTPIsBounded: without these a client that stops reading holds a goroutine
+// and a file descriptor for as long as it likes.
+func TestPlainHTTPIsBounded(t *testing.T) {
+	for name, srv := range map[string]*http.Server{
+		"public": newHTTPServer(":0", http.NotFoundHandler()),
+		"debug":  newDebugServer(":0"),
+	} {
+		if srv.IdleTimeout != idleTimeout {
+			t.Errorf("%s: IdleTimeout = %v, want %v", name, srv.IdleTimeout, idleTimeout)
+		}
+		if srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 {
+			t.Errorf("%s: read timeout %v, write timeout %v, want both set", name, srv.ReadTimeout, srv.WriteTimeout)
+		}
+		if srv.MaxHeaderBytes != maxHeaderBytes {
+			t.Errorf("%s: header limit = %d, want %d", name, srv.MaxHeaderBytes, maxHeaderBytes)
+		}
+	}
+}
+
 // The deploy path: a signal must start the drain while the game is still alive, keep
 // waiting for it up to the drain timeout, tell the player the server is restarting,
 // and only then let the process exit.
@@ -176,22 +242,6 @@ func TestDrainAndShutdownOrdersDrainBeforeShutdown(t *testing.T) {
 	}
 	if took := time.Since(start); took < 250*time.Millisecond || took > 5*time.Second {
 		t.Errorf("returned after %v, want about the 300ms drain timeout", took)
-	}
-}
-
-func TestServersSetOnlyAnIdleTimeout(t *testing.T) {
-	for name, srv := range map[string]*http.Server{
-		"public": newHTTPServer(":0", http.NotFoundHandler()),
-		"debug":  newDebugServer(":0"),
-	} {
-		if srv.IdleTimeout != idleTimeout {
-			t.Errorf("%s: IdleTimeout = %v, want %v", name, srv.IdleTimeout, idleTimeout)
-		}
-		// A read or write deadline outlives the hijack and would end every WebSocket
-		// game when it fires.
-		if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 {
-			t.Errorf("%s: ReadTimeout/WriteTimeout = %v/%v, want both unset", name, srv.ReadTimeout, srv.WriteTimeout)
-		}
 	}
 }
 

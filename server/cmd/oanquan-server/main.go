@@ -49,11 +49,20 @@ const (
 	shutdownFlush = 2 * time.Second
 
 	// idleTimeout closes idle keep-alive HTTP connections, which would
-	// otherwise be held forever outside every connection cap. It is
-	// deliberately the only connection deadline: ReadTimeout and WriteTimeout
-	// stay on a hijacked connection and would drop every WebSocket game after
-	// that interval.
+	// otherwise be held forever outside every connection cap.
 	idleTimeout = 120 * time.Second
+
+	// httpReadTimeout and httpWriteTimeout bound one plain HTTP exchange, so a
+	// client that stops reading a large asset cannot hold a goroutine and a file
+	// descriptor outside every connection cap. They do not touch a game: net/http
+	// clears a connection's deadlines when it is hijacked for the WebSocket
+	// upgrade, and a test holds a socket past them to prove it.
+	httpReadTimeout  = 30 * time.Second
+	httpWriteTimeout = 60 * time.Second
+
+	// maxHeaderBytes is well above any header a browser sends for this app, and
+	// far below the library's 1 MB default.
+	maxHeaderBytes = 16 << 10
 
 	// healthcheckTimeout bounds the -healthcheck request.
 	healthcheckTimeout = 3 * time.Second
@@ -208,14 +217,16 @@ func drainAndShutdown(api lifecycle, drainTimeout, flush time.Duration) {
 	}
 }
 
-// newHTTPServer builds a listener — the public one and the debug one alike. Only ReadHeaderTimeout and
-// IdleTimeout are set: see idleTimeout for why the other deadlines are not.
+// newHTTPServer builds a listener — the public one and the debug one alike.
 func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       httpReadTimeout,
+		WriteTimeout:      httpWriteTimeout,
 		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 }
 
