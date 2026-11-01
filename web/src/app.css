@@ -1,0 +1,352 @@
+/*
+ * One palette, two themes. Every colour is a custom property so a component
+ * never names a literal: switching theme is re-declaring the tokens, not
+ * re-styling the components.
+ *
+ * The page borrows from Đông Hồ folk prints: cream "giấy điệp" paper with a
+ * faint sparkle, soot-black ink, vermilion, ochre and indigo. The board itself
+ * is chalk on packed earth, and stays dark in both themes, because chalk only
+ * reads on something dark.
+ */
+:root {
+	--bg: #f1e6cf;
+	--surface: #fbf4e2;
+	--surface-alt: #eadcbd;
+	--border: #cdb88e;
+	/* The edge of something to press or type into: clears 3:1 on the surfaces
+	   above, which --border does not and is not trying to. */
+	--border-strong: #84694a;
+	--text: #2a1d12;
+	--text-muted: #65513b;
+	/* Vermilion. Dark enough to carry cream text and to be read as text itself. */
+	--accent: #a8321c;
+	--accent-text: #fff6e6;
+	--accent-soft: #f4d9c2;
+	--accent-hover: #8e2815;
+	--accent-pressed: #741f0f;
+	--danger: #96231a;
+	--danger-soft: #f6d9d0;
+	--warn: #7a5206;
+	/* Not the accent: on vermilion, a healthy connection would read as an alarm. */
+	--ok: #1f6042;
+	--shadow: 0 1px 2px rgb(58 34 12 / 18%), 0 8px 24px rgb(58 34 12 / 12%);
+	--paper-fleck: rgb(120 88 40 / 9%);
+
+	/* One colour per seat, in seat order: A takes indigo, B takes the green of
+	   lacquer. Neither is the accent, which means "press this". */
+	--player-1: #27406f;
+	--player-2: #1f6042;
+
+	/* The board. Named for what they are rather than for a theme. */
+	--earth-1: #5a3a25;
+	--earth-2: #482c1b;
+	--earth-3: #33200f;
+	--chalk: #f5efdf;
+	--chalk-soft: rgb(245 239 223 / 72%);
+	--chalk-legal: #ffd76b;
+	--chalk-chosen: #ff9d6b;
+	--chalk-capture: #ff8b73;
+	--tray: #b98c54;
+	--tray-dark: #8a6233;
+
+	--radius: 14px;
+	--radius-sm: 9px;
+	--radius-pill: 999px;
+	--font: system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+	/* Serif faces that all carry Vietnamese, for headings and the numerals drawn
+	   on the board. Nothing is downloaded: the page has to work on a phone
+	   signal, and a tone mark falling back to another face looks worse. */
+	--font-display: 'Noto Serif', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+
+	/* Spacing steps, 4px based. */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 20px;
+	--space-6: 24px;
+	--space-8: 32px;
+
+	/* The type ramp. Step 3 is body text and every input, which is 1rem because
+	   anything smaller makes iOS Safari zoom the page on focus. */
+	--text-1: 0.75rem;
+	--text-2: 0.875rem;
+	--text-3: 1rem;
+	--text-4: 1.125rem;
+	--text-5: 1.5rem;
+	--text-6: 2rem;
+	--text-7: 2.5rem;
+
+	color-scheme: light;
+}
+
+[data-theme='dark'] {
+	--bg: #1b130c;
+	--surface: #281c12;
+	--surface-alt: #342517;
+	--border: #4d3a26;
+	--border-strong: #8d7554;
+	--text: #f1e6cf;
+	--text-muted: #c1ac8c;
+	/* Lightened rather than inverted, which is what a dark surface needs from an
+	   accent; cream on it would fail, so the ink on a button turns dark. */
+	--accent: #f0926f;
+	--accent-text: #2a1209;
+	--accent-soft: #4a2415;
+	--accent-hover: #f6ab8f;
+	--accent-pressed: #f9c0a9;
+	--danger: #f2917f;
+	--danger-soft: #43201a;
+	--warn: #e6bb5c;
+	--ok: #84cfa7;
+	--shadow: 0 1px 2px rgb(0 0 0 / 45%), 0 8px 24px rgb(0 0 0 / 35%);
+	--paper-fleck: rgb(255 230 180 / 4%);
+
+	--player-1: #9db8ea;
+	--player-2: #84cfa7;
+
+	--earth-1: #4a2f1e;
+	--earth-2: #3a2415;
+	--earth-3: #24150a;
+	--tray: #8d6a3f;
+	--tray-dark: #65471f;
+
+	color-scheme: dark;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	min-height: 100%;
+}
+
+body {
+	background-color: var(--bg);
+	background-image:
+		radial-gradient(var(--paper-fleck) 1px, transparent 1.4px),
+		radial-gradient(var(--paper-fleck) 1px, transparent 1.2px);
+	background-size:
+		23px 29px,
+		37px 31px;
+	background-position:
+		0 0,
+		11px 17px;
+	color: var(--text);
+	font-family: var(--font);
+	font-size: 16px;
+	line-height: 1.5;
+	-webkit-text-size-adjust: 100%;
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--font-display);
+	/* Tone marks stack above capitals, and a tight line clips them. */
+	line-height: 1.3;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+	cursor: pointer;
+}
+
+input {
+	font: inherit;
+	color: inherit;
+}
+
+/*
+ * One focus ring for the whole app, so a button and the field beside it are
+ * marked the same way. Written with :where() so its specificity is zero and
+ * any component that genuinely needs a different ring simply declares one.
+ */
+:where(a, button, input, summary, [tabindex]):focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+/*
+ * A 44px target around a glyph that is a fraction of that. The padding is
+ * negative-margined back out, so a dismiss button inside a banner does not
+ * grow the banner it sits in.
+ */
+.icon-button {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 44px;
+	height: 44px;
+	margin: -12px -6px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: none;
+	color: inherit;
+	font-size: var(--text-4);
+	line-height: 1;
+}
+
+/*
+ * The accent-filled button: colour and state only. Sizing, padding and the
+ * border width stay with the component, because those differ by where the
+ * button sits. Not wrapped in :where(): zero specificity would lose to every
+ * scoped `button` rule that sets a background.
+ */
+.primary {
+	border-color: transparent;
+	background: var(--accent);
+	color: var(--accent-text);
+	transition: background-color 150ms ease-out;
+}
+
+.primary:hover:not(:disabled) {
+	background: var(--accent-hover);
+}
+
+.primary:active:not(:disabled) {
+	background: var(--accent-pressed);
+}
+
+.primary:disabled {
+	background: var(--surface-alt);
+	color: var(--text-muted);
+}
+
+.rules-link {
+	color: var(--text-muted);
+	font-size: var(--text-2);
+	text-decoration: underline;
+}
+
+.rules-link:hover {
+	color: var(--text);
+}
+
+/* Visible only to assistive technology. */
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	border: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* Reaches the keyboard before the header does, and only then shows itself. */
+.skip:not(:focus) {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	border: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.skip {
+	position: absolute;
+	z-index: 1;
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	color: var(--text);
+	font-size: var(--text-2);
+	font-weight: 600;
+}
+
+/*
+ * River pebbles. Global, because the board, the trays, the hand and the stones
+ * in flight all draw the same stone. No two river stones match, so the outline
+ * is lopsided and six tones vary the colour; each tone is a highlight, a body
+ * and a shadow, which is what makes a flat circle read as something you could
+ * pick up.
+ */
+.pebble {
+	--p1: #d9d3c6;
+	--p2: #8f8a7e;
+	--p3: #4f4b43;
+	display: block;
+	width: var(--pebble-size, 14px);
+	height: calc(var(--pebble-size, 14px) * 0.86);
+	border-radius: 54% 46% 52% 48% / 60% 56% 44% 40%;
+	background: radial-gradient(
+		ellipse at 34% 28%,
+		var(--p1) 0%,
+		var(--p2) 48%,
+		var(--p3) 100%
+	);
+	box-shadow:
+		0 1px 2px rgb(0 0 0 / 55%),
+		inset -1px -1px 2px rgb(0 0 0 / 28%);
+}
+
+.pebble.t1 {
+	--p1: #f0e4c8;
+	--p2: #c6ad7d;
+	--p3: #7d6438;
+}
+
+.pebble.t2 {
+	--p1: #c6d0d4;
+	--p2: #71828c;
+	--p3: #36444c;
+}
+
+.pebble.t3 {
+	--p1: #e6bfa2;
+	--p2: #ad6f4a;
+	--p3: #693a20;
+}
+
+.pebble.t4 {
+	--p1: #f5f1e6;
+	--p2: #cfc9b8;
+	--p3: #8a8473;
+}
+
+.pebble.t5 {
+	--p1: #b3bda4;
+	--p2: #6f7a60;
+	--p3: #3b4431;
+}
+
+/* The one large stone of a quan square: dark basalt with a pale vein. */
+.quan-stone {
+	display: block;
+	width: var(--quan-size, 40px);
+	height: calc(var(--quan-size, 40px) * 0.84);
+	border-radius: 58% 42% 50% 50% / 62% 54% 46% 38%;
+	background:
+		linear-gradient(118deg, transparent 44%, rgb(232 222 196 / 34%) 47%, transparent 51%),
+		radial-gradient(ellipse at 32% 24%, #a3a6a8 0%, #54585c 42%, #1f2225 100%);
+	box-shadow:
+		0 3px 6px rgb(0 0 0 / 60%),
+		inset -3px -4px 7px rgb(0 0 0 / 42%),
+		inset 2px 2px 3px rgb(255 255 255 / 16%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		/* Without this an infinite animation restarts a hundred thousand times a
+		   frame and resamples its own opacity: a flicker delivered to exactly
+		   the people who asked for less motion. */
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}

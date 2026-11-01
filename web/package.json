@@ -32,7 +32,7 @@
     "svelte": "^5.57.0",
     "svelte-check": "^4.7.6",
     "vite": "^7.3.6",
-    "vitest": "^3.2.4"
+    "vitest": "^5.0.5"
   },
   "allowScripts": {
     "@bufbuild/buf@1.75.0": true,

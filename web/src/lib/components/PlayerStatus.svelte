@@ -1,0 +1,73 @@
+<script>
+	import { untrack } from 'svelte';
+	import { fill, t } from '$lib/i18n/vi.js';
+	import { game } from '$lib/stores/game.svelte.js';
+
+	/**
+	 * Whether the other player has dropped, and how much longer their seat is held.
+	 *
+	 * The countdown is local because the server sends a duration, not a
+	 * deadline: it is a rough "how much longer" for the players watching, and
+	 * the server still decides when a seat is actually forfeit.
+	 * @type {Record<string, number>}
+	 */
+	let endsAt = $state({});
+	let now = $state(Date.now());
+
+	const away = $derived(game.awayPlayers);
+
+	// One deadline per player, opened when they drop and forgotten when they
+	// come back. Deliberately not keyed off the room state as a whole: it is
+	// broadcast on every change a player can see, and rebuilding the deadlines
+	// from it would restart every countdown each time somebody said they were
+	// ready.
+	$effect(() => {
+		const present = away.map((p) => p.playerId);
+		untrack(() => {
+			/** @type {Record<string, number>} */
+			const next = {};
+			for (const id of present) next[id] = endsAt[id] ?? Date.now() + game.state.graceMs;
+
+			const before = Object.keys(endsAt);
+			if (before.length !== present.length || before.some((id) => !(id in next))) {
+				endsAt = next;
+			}
+		});
+	});
+
+	$effect(() => {
+		if (away.length === 0) return;
+		const tick = setInterval(() => (now = Date.now()), 250);
+		return () => clearInterval(tick);
+	});
+
+	/** @param {string} playerId */
+	function secondsLeft(playerId) {
+		return Math.max(0, Math.ceil(((endsAt[playerId] ?? 0) - now) / 1000));
+	}
+</script>
+
+{#each away as player (player.playerId)}
+	{@const seconds = secondsLeft(player.playerId)}
+	<!-- The live region holds the sentence only. The seconds change every
+	     second and sit outside it, so a screen reader hears who dropped once
+	     rather than a fresh announcement per tick. -->
+	<p class="banner" data-testid={`away-${player.playerId}`}>
+		<span role="status">{fill(t.playerDisconnected, { name: player.name || t.someone })}</span>
+		{#if seconds > 0}
+			<span aria-hidden="true">{fill(t.playerDisconnectedSeconds, { n: seconds })}</span>
+		{/if}
+	</p>
+{/each}
+
+<style>
+	.banner {
+		margin: 0;
+		padding: var(--space-3) var(--space-3);
+		border-radius: var(--radius-sm);
+		background: var(--surface-alt);
+		color: var(--warn);
+		font-size: var(--text-2);
+		text-align: center;
+	}
+</style>
