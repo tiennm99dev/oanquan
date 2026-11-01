@@ -1,5 +1,6 @@
 <script>
 	import { untrack } from 'svelte';
+	import { CHAT_MAX_LENGTH } from '$lib/game/reducer.js';
 	import { fill, t } from '$lib/i18n/vi.js';
 	import { scrollBehavior } from '$lib/motion.js';
 	import { game } from '$lib/stores/game.svelte.js';
@@ -79,8 +80,12 @@
 	// a fold, and the send button — which reads the draft — never offers to
 	// send text the field no longer holds. Untracked, so this runs once per
 	// mount and never writes into a composition in progress.
+	//
+	// A field unmounted mid-composition never fires compositionend, and that latch
+	// left set would swallow the next Send, so every mount and unmount clears it.
 	$effect(() => {
 		const el = field;
+		composing = false;
 		if (el) untrack(() => (el.value = draft));
 	});
 
@@ -90,6 +95,12 @@
 	$effect(() => {
 		const count = game.state.chatCount;
 		if (open || count < seenAt) seenAt = count;
+	});
+
+	// A log that has just appeared opens on the newest line: that is what somebody
+	// unfolding the panel came to read, and a new list starts scrolled to its top.
+	$effect(() => {
+		if (list) list.scrollTop = list.scrollHeight;
 	});
 
 	// Keep the newest line in view, but only for a reader who is already at the
@@ -154,6 +165,10 @@
 				<span class="badge" data-testid="chat-unread">{fill(t.chatUnread, { n: unread })}</span>
 			{/if}
 		</button>
+		<!-- The log holds the live region, and it is gone while the panel is folded. -->
+		<p class="sr-only" role="status" data-testid="chat-announcer">
+			{unread > 0 ? fill(t.chatUnread, { n: unread }) : ''}
+		</p>
 	{:else}
 		<h2>{t.chatTitle}</h2>
 	{/if}
@@ -201,6 +216,7 @@
 				autocorrect="off"
 				spellcheck="false"
 				enterkeyhint="send"
+				maxlength={CHAT_MAX_LENGTH}
 				placeholder={t.chatPlaceholder}
 				aria-label={t.chatTitle}
 				data-testid="chat-input"

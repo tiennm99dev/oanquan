@@ -4,6 +4,8 @@
 // else mounts the component to prove it. Svelte 5 components compiled by the
 // vite plugin mount directly under jsdom with no extra library.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unmount, flushSync } from 'svelte';
 import ChatPanel from '../src/lib/components/ChatPanel.svelte';
@@ -35,6 +37,54 @@ afterEach(() => {
 });
 
 describe('folding', () => {
+	it('stops the field at the longest line the server keeps', () => {
+		const { target } = renderChatPanel({ collapsible: false, onsend: () => true });
+		const go = readFileSync(join(process.cwd(), '../server/internal/wsapi/room.go'), 'utf8');
+		const cap = Number(go.match(/const maxChatRunes = (\d+)/)?.[1]);
+
+		expect(cap).toBeGreaterThan(0);
+		expect(target.querySelector('[data-testid="chat-input"]')?.getAttribute('maxlength')).toBe(
+			String(cap)
+		);
+	});
+
+	it('announces unread lines from outside the folded log', () => {
+		const { target } = renderChatPanel({ collapsible: true, onsend: () => true });
+		receiveLine();
+		flushSync();
+
+		expect(target.querySelector('[data-testid="chat-announcer"]')?.textContent).toContain('1');
+	});
+
+	it('does not let a composition cut off by folding swallow the next send', () => {
+		const sent = /** @type {string[]} */ ([]);
+		const { target } = renderChatPanel({
+			collapsible: true,
+			onsend: (text) => {
+				sent.push(text);
+				return true;
+			}
+		});
+		const toggle = () => {
+			target.querySelector('[data-testid="chat-toggle"]')?.click();
+			flushSync();
+		};
+		toggle();
+		target.querySelector('[data-testid="chat-input"]')?.dispatchEvent(new Event('compositionstart'));
+
+		// The field unmounts mid-composition, so compositionend never fires.
+		toggle();
+		toggle();
+
+		const field = /** @type {HTMLInputElement} */ (target.querySelector('[data-testid="chat-input"]'));
+		field.value = 'chào';
+		field.dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+		target.querySelector('form')?.requestSubmit();
+
+		expect(sent).toEqual(['chào']);
+	});
+
 	it('starts folded when collapsible, with no log or input on screen', () => {
 		const { target } = renderChatPanel({ collapsible: true, onsend: () => true });
 

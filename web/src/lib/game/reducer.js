@@ -74,6 +74,13 @@ import { applyStep } from './replay.js';
 export const CHAT_WINDOW = 20;
 
 /**
+ * The longest line the server keeps. The field stops here, so a long message is
+ * not cut short with no warning. The server counts runes and the field UTF-16
+ * units, which only ever errs towards the field stopping first.
+ */
+export const CHAT_MAX_LENGTH = 200;
+
+/**
  * Error codes that also end this connection's membership of the room, so the
  * model has to stop describing one.
  */

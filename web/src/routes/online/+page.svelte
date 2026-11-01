@@ -91,9 +91,14 @@
 	// the conversation under it.
 	let chatFolded = $state(false);
 
+	// Through a derived, so this runs when the phase changes and not on every
+	// message: the store replaces its whole state on each one, and folding the panel
+	// then would snap it shut under a player in the middle of typing.
+	const phase = $derived(game.state.phase);
+
 	$effect(() => {
-		if (game.state.phase === 'playing') chatFolded = true;
-		else if (game.state.phase === 'over') chatFolded = false;
+		if (phase === 'playing') chatFolded = true;
+		else if (phase === 'over') chatFolded = false;
 	});
 
 	let codeInput = $state(normalizeRoomCode(page.url.searchParams.get('code') ?? ''));
