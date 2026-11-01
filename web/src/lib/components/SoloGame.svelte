@@ -35,10 +35,17 @@
 	/** How long a resume may run on an open socket before the setup comes back. */
 	const RESUME_TIMEOUT_MS = 5000;
 
+	/**
+	 * How long a request waits on a socket before this stops claiming to be
+	 * connecting, because the backoff never gives up and the player should be able to.
+	 */
+	const STALL_MS = 5000;
+
 	const session = createBotSession({ start: (c) => send(start(c)) });
 
 	let resuming = $state(false);
 	let starting = $state(false);
+	let stalled = $state(false);
 
 	const s = $derived(game.state);
 	const inGame = $derived(s.phase === 'playing' || s.phase === 'over');
@@ -102,6 +109,15 @@
 		return () => clearTimeout(timer);
 	});
 
+	$effect(() => {
+		if (!(starting || resuming) || open) {
+			stalled = false;
+			return;
+		}
+		const timer = setTimeout(() => (stalled = true), STALL_MS);
+		return () => clearTimeout(timer);
+	});
+
 	function abandonResume() {
 		resuming = false;
 		forgetSession();
@@ -127,7 +143,7 @@
 </script>
 
 {#if inGame}
-	<GameTable onleave={teardown}>
+	<GameTable onleave={teardown} leaveConfirm={t.leaveSoloSure}>
 		{#snippet after()}
 			{#if s.phase === 'over'}
 				<ResultPanel onrematch={begin} onhome={goHome} />
@@ -136,6 +152,12 @@
 	</GameTable>
 {:else if starting || resuming}
 	<p class="waiting" role="status">{connection.status === Status.OPEN ? t.starting : t.connecting}</p>
+	{#if stalled}
+		<AlertBanner testid="connect-stalled">{t.connectStalled}</AlertBanner>
+		<button type="button" class="cancel" data-testid="cancel-connect" onclick={teardown}>
+			{t.cancelConnect}
+		</button>
+	{/if}
 {:else}
 	{#if s.error}
 		<AlertBanner testid="start-error" ondismiss={() => game.clearError()}>{s.error}</AlertBanner>
@@ -150,5 +172,16 @@
 		font-family: var(--font-display);
 		font-size: var(--text-4);
 		text-align: center;
+	}
+
+	.cancel {
+		align-self: center;
+		min-height: 44px;
+		margin-top: var(--space-3);
+		padding: var(--space-2) var(--space-5);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		font-weight: 600;
 	}
 </style>

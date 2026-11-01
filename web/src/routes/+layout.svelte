@@ -1,5 +1,6 @@
 <script>
 	import '../app.css';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
 	import { t } from '$lib/i18n/vi.js';
@@ -9,6 +10,17 @@
 	// A game needs the width where the screen has it. Every other screen is one
 	// column of reading, which is what the narrower shell is for.
 	const wide = $derived(['/online', '/bot', '/local'].includes(page.route.id ?? ''));
+
+	/** @type {HTMLElement | undefined} */
+	let main = $state();
+
+	// `main` is the scroller and it outlives every route, while the router only
+	// resets the window's scroll. Going back restores a position, so it is left alone,
+	// and so is a link to a heading.
+	afterNavigate(({ type, to }) => {
+		if (type === 'popstate' || to?.url.hash) return;
+		if (main) main.scrollTop = 0;
+	});
 </script>
 
 <div class="shell" class:wide>
@@ -26,7 +38,7 @@
 		<ThemeToggle />
 	</header>
 
-	<main id="main">
+	<main id="main" bind:this={main}>
 		{@render children()}
 	</main>
 </div>

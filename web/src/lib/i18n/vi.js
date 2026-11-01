@@ -22,7 +22,7 @@ export const t = {
 	nicknameLabel: 'Tên của bạn',
 	nicknamePlaceholder: 'Nhập tên hiển thị',
 	nicknameHint: 'Tối đa 20 ký tự. Để trống sẽ là “Người chơi”.',
-	nicknameNeeded: 'Nhập tên của bạn trước khi vào phòng.',
+	nicknameNeeded: 'Nhập tên của bạn rồi bấm vào phòng.',
 
 	howToPlay:
 		'Bốc hết sỏi trong một ô của mình, rải từng viên theo một chiều. Rải hết mà gặp một ô trống rồi đến ô có sỏi thì ăn. Hết ván, ai nhiều hơn người đó thắng.',
@@ -98,6 +98,7 @@ export const t = {
 	reconnecting: 'Mất kết nối, đang thử lại…',
 	noConnection: 'Không có kết nối',
 	connectStalled: 'Chưa kết nối được máy chủ. Kiểm tra mạng rồi thử lại.',
+	cancelConnect: 'Huỷ',
 
 	resultWinYou: 'Bạn thắng!',
 	resultLoseYou: 'Bạn thua.',
@@ -136,6 +137,7 @@ export const t = {
 	roomCodePlaceholder: 'VD: K7M2QP',
 	roomCodeHint: 'Sáu ký tự. Không phân biệt hoa thường.',
 	roomCodeInvalid: 'Mã phòng gồm sáu ký tự.',
+	roomCodeComposed: 'Mã phòng không có dấu. Hãy tắt bộ gõ tiếng Việt, hoặc dán mã vào.',
 	copyCode: 'Sao chép mã',
 	copyLink: 'Sao chép liên kết mời',
 	shareLink: 'Chia sẻ',

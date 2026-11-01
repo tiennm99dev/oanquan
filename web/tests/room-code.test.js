@@ -9,6 +9,7 @@ import {
 	ROOM_CODE_ALPHABET,
 	ROOM_CODE_LENGTH,
 	isRoomCode,
+	looksComposed,
 	normalizeRoomCode
 } from '../src/lib/room-code.js';
 
@@ -36,6 +37,19 @@ describe('the alphabet', () => {
 		for (const ch of ['0', 'O', '1', 'I', 'L']) {
 			expect(ROOM_CODE_ALPHABET.includes(ch), `${ch} should not be in the alphabet`).toBe(false);
 		}
+	});
+});
+
+describe('looksComposed', () => {
+	it('spots what a Vietnamese input method makes of a code', () => {
+		// DD3AAB typed through Telex, and a tone letter added after a vowel.
+		expect(looksComposed(normalizeRoomCode('Đ3ÂB'))).toBe(true);
+		expect(looksComposed(normalizeRoomCode('ÁK7M2Q'))).toBe(true);
+	});
+
+	it('leaves a mistyped code to the ordinary message', () => {
+		expect(looksComposed('K7M2')).toBe(false);
+		expect(looksComposed('K7M2QP')).toBe(false);
 	});
 });
 

@@ -102,3 +102,26 @@ test.describe('same device', () => {
 		expect(await turnSeq(page)).toBe(openingSeq);
 	});
 });
+
+test('leaving does not claim a loss when nobody is there to win', async ({ page }) => {
+	await page.goto('/local');
+	await page.getByTestId('start-local').click();
+	await expect(board(page)).toBeVisible();
+
+	const leave = page.getByTestId('leave-game');
+	await leave.click();
+
+	await expect(leave).toHaveText('Rời ván? Bấm lần nữa');
+});
+
+test('a game the server cannot be reached for can be cancelled', async ({ page }) => {
+	await page.routeWebSocket(/\/ws$/, (ws) => ws.close());
+	await page.goto('/local');
+	await page.getByTestId('start-local').click();
+
+	await expect(page.getByTestId('connect-stalled')).toBeVisible();
+	await page.getByTestId('cancel-connect').click();
+
+	await expect(page.getByTestId('start-local')).toBeVisible();
+	await expect(page.getByTestId('connect-stalled')).toHaveCount(0);
+});

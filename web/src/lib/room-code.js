@@ -39,6 +39,17 @@ export function normalizeRoomCode(raw) {
 }
 
 /**
+ * Whether the text holds letters a Vietnamese input method composed, as Telex does
+ * with the code's own letters: DD becomes Đ, and AS becomes Á. No code contains one,
+ * so "six characters" would be no help to a player whose keyboard made the change.
+ * @param {string} code
+ * @returns {boolean}
+ */
+export function looksComposed(code) {
+	return /\P{ASCII}/u.test(code);
+}
+
+/**
  * Whether a normalized code is worth sending. Checking here saves a round trip
  * and, more usefully, tells the player which of the two failures they have:
  * a malformed code, or a room that is not there.

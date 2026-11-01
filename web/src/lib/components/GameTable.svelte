@@ -1,4 +1,5 @@
 <script>
+	import { untrack } from 'svelte';
 	import AlertBanner from '$lib/components/AlertBanner.svelte';
 	import ArmedButton from '$lib/components/ArmedButton.svelte';
 	import Board from '$lib/components/Board.svelte';
@@ -7,6 +8,7 @@
 	import DirectionPicker from '$lib/components/DirectionPicker.svelte';
 	import ReplayLayer from '$lib/components/ReplayLayer.svelte';
 	import ScorePanel from '$lib/components/ScorePanel.svelte';
+	import { typingElsewhere } from '$lib/focus.js';
 	import { isRotated } from '$lib/game/board-view.js';
 	import { fill, t } from '$lib/i18n/vi.js';
 	import { Seat } from '$lib/proto/oanquan/v1/game_pb.js';
@@ -22,11 +24,12 @@
 	 * no interest in until a direction goes with it.
 	 * @type {{
 	 *   onleave: () => void,
+	 *   leaveConfirm?: string,
 	 *   banner?: import('svelte').Snippet,
 	 *   after?: import('svelte').Snippet
 	 * }}
 	 */
-	let { onleave, banner, after } = $props();
+	let { onleave, leaveConfirm = t.leaveGameSure, banner, after } = $props();
 
 	/** @type {number | null} */
 	let chosen = $state(null);
@@ -98,7 +101,14 @@
 
 	/** @param {KeyboardEvent} event */
 	function onkeydown(event) {
-		if (event.key === 'Escape') chosen = null;
+		if (event.key !== 'Escape' || chosen === null) return;
+		const square = chosen;
+		chosen = null;
+		// The arrows holding the focus are about to go, so it returns to the square
+		// the player changed their mind about.
+		if (!typingElsewhere()) {
+			focusIn(`[data-testid="square-${square}"]`);
+		}
 	}
 </script>
 
@@ -166,7 +176,7 @@
 			<ArmedButton
 				class="leave"
 				label={t.leaveGame}
-				confirmLabel={t.leaveGameSure}
+				confirmLabel={leaveConfirm}
 				testid="leave-game"
 				onconfirm={onleave}
 			/>

@@ -12,7 +12,7 @@
 	import ResultPanel from '$lib/components/ResultPanel.svelte';
 	import { errorMessage, fill, t } from '$lib/i18n/vi.js';
 	import { GameMode } from '$lib/proto/oanquan/v1/game_pb.js';
-	import { isRoomCode, normalizeRoomCode, ROOM_CODE_LENGTH } from '$lib/room-code.js';
+	import { isRoomCode, looksComposed, normalizeRoomCode } from '$lib/room-code.js';
 	import { game } from '$lib/stores/game.svelte.js';
 	import { createRoomSession } from '$lib/stores/room-session.svelte.js';
 	import { settings } from '$lib/stores/settings.svelte.js';
@@ -33,6 +33,7 @@
 		disconnect,
 		forgetSession,
 		hasStoredSession,
+		renamedSinceHello,
 		send
 	} from '$lib/ws/connection.svelte.js';
 
@@ -285,7 +286,21 @@
 	function abandonResume() {
 		session.noteResumeFailed(named);
 		forgetSession();
-		if (!session.state.needName) flush(connection.status === Status.OPEN);
+		if (session.state.pending && !session.state.needName) {
+			openUnderCurrentName();
+			flush(connection.status === Status.OPEN);
+		}
+	}
+
+	/**
+	 * Gets a socket that introduced the player by the name in the field. Hello
+	 * carries the name once, so a socket left open by a refused join or a cancelled
+	 * queue has to go if the player has renamed themselves since. Only called with no
+	 * seat at stake.
+	 */
+	function openUnderCurrentName() {
+		if (renamedSinceHello()) disconnect();
+		connect();
 	}
 
 	/** @param {import('$lib/stores/room-session.svelte.js').RoomRequest} req */
@@ -295,7 +310,7 @@
 		session.request(req);
 		// The handshake carries the nickname as it stands now, which is why the
 		// connection waits until the player has actually asked for a room.
-		connect();
+		openUnderCurrentName();
 		flush(connection.status === Status.OPEN);
 	}
 
@@ -347,13 +362,11 @@
 	function join() {
 		const code = normalizeRoomCode(codeInput);
 		if (!isRoomCode(code)) {
-			codeError = t.roomCodeInvalid;
+			codeError = looksComposed(code) ? t.roomCodeComposed : t.roomCodeInvalid;
 			return;
 		}
-		if (!named) {
-			session.setNeedName(true);
-			return;
-		}
+		// A blank name is allowed, as the field's hint says: the server gives it the
+		// default. Pressing the button is the player's answer to the name prompt.
 		request({ kind: 'join', code });
 	}
 
@@ -569,7 +582,6 @@
 						autocomplete="off"
 						spellcheck="false"
 						data-testid="join-code"
-						maxlength={ROOM_CODE_LENGTH * 2}
 						placeholder={t.roomCodePlaceholder}
 						bind:value={codeInput}
 						oninput={() => (codeError = '')}
