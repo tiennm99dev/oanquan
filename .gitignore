@@ -19,3 +19,10 @@ web/playwright-report/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local files that must never reach a public repo: secrets, agent notes and
+# reports (which can name local paths), and downloaded tools or scratch output.
+.env*
+.claude/agent-memory/
+plans/
+.tmp/
