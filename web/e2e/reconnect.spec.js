@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { cuttableSocket } from './socket-cut.js';
+import { cuttableSocket, freezableSocket } from './socket-cut.js';
 import {
 	START_COUNTS,
 	board,
 	createRoom,
 	currentMover,
+	forfeit,
 	joinRoom,
 	mySeat,
 	newPlayer,
@@ -77,6 +78,73 @@ test.describe('reconnect', () => {
 			await expect.poll(() => turnSeq(guest.page)).toBe(seq);
 			await playOneMove(await currentMover(pages));
 			await expect(board(guest.page)).toBeVisible();
+		} finally {
+			await owner.context.close();
+			await guest.context.close();
+		}
+	});
+
+	test('a game that ended over a silent socket shows its result after the resume', async ({
+		browser
+	}) => {
+		const owner = await newPlayer(browser, 'An');
+		const guest = await newPlayer(browser, 'Bình');
+		const socket = await freezableSocket(guest.page);
+		try {
+			const code = await createRoom(owner.page);
+			await joinRoom(guest.page, code);
+			await readyAndStart(owner.page, guest.page);
+			await expect(board(guest.page)).toBeVisible();
+
+			// The guest's path goes silent, the owner gives up, and the server queues
+			// the result to a socket it still believes in.
+			socket.freeze();
+			await forfeit(owner.page);
+			await expect(owner.page.getByTestId('create-room')).toBeVisible();
+			await expect(guest.page.getByTestId('result')).toHaveCount(0);
+
+			// The client now believes it is playing when it resumes into the lobby.
+			await socket.dropBrowserSide();
+
+			const result = guest.page.getByTestId('result');
+			await expect(result).toBeVisible();
+			await expect(result).toHaveAttribute('data-reason', 'opponent_left');
+			await expect(guest.page.getByTestId('leave-room')).toBeVisible();
+			await expect(guest.page.getByTestId('leave-game')).toHaveCount(0);
+
+			// And a refresh shows the verdict again, with the name of who left.
+			await guest.page.reload();
+			await expect(result).toBeVisible();
+			await expect(result).toContainText('Bạn thắng vì đối thủ bỏ cuộc.');
+			await expect(result).toContainText('An');
+		} finally {
+			await owner.context.close();
+			await guest.context.close();
+		}
+	});
+
+	test('a silent socket is replaced inside the window that keeps the seat', async ({ browser }) => {
+		const owner = await newPlayer(browser, 'An');
+		const guest = await newPlayer(browser, 'Bình');
+		const socket = await freezableSocket(guest.page);
+		const pages = [owner.page, guest.page];
+		try {
+			const code = await createRoom(owner.page);
+			await joinRoom(guest.page, code);
+			await readyAndStart(owner.page, guest.page);
+			await expect(board(guest.page)).toBeVisible();
+			const seq = await turnSeq(guest.page);
+
+			socket.freeze();
+
+			// Silence for the liveness timeout, plus one ping interval for the check to
+			// come round. That is under the 25 seconds this server holds the seat.
+			await expect.poll(socket.connections, { timeout: 22_000 }).toBe(2);
+
+			await expect(board(guest.page)).toBeVisible();
+			await expect.poll(() => turnSeq(guest.page)).toBe(seq);
+			await expect(owner.page.getByTestId('result')).toHaveCount(0);
+			await playOneMove(await currentMover(pages));
 		} finally {
 			await owner.context.close();
 			await guest.context.close();

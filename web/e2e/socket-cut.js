@@ -50,3 +50,42 @@ export async function cuttableSocket(page) {
 		}
 	};
 }
+
+/**
+ * A network path that goes silent without closing, which `cuttableSocket` cannot show:
+ * a frozen connection stays open at both ends while nothing crosses it, so the server
+ * counts the player as connected and queues them frames they never receive. New
+ * connections pass as usual, as they do when a phone has moved to another network.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function freezableSocket(page) {
+	let connections = 0;
+	/** @type {{ ws: import('@playwright/test').WebSocketRoute, frozen: boolean } | null} */
+	let current = null;
+
+	await page.routeWebSocket(/\/ws$/, (ws) => {
+		connections += 1;
+		const link = { ws, frozen: false };
+		current = link;
+		const server = ws.connectToServer();
+		ws.onMessage((message) => {
+			if (!link.frozen) server.send(message);
+		});
+		server.onMessage((message) => {
+			if (!link.frozen) ws.send(message);
+		});
+	});
+
+	return {
+		/** How many sockets the page has opened so far. */
+		connections: () => connections,
+		/** Stops anything crossing the current connection in either direction. */
+		freeze() {
+			if (current) current.frozen = true;
+		},
+		/** Ends the browser's half only. The server goes on thinking it is connected. */
+		async dropBrowserSide() {
+			await current?.ws.close({ code: 1006 });
+		}
+	};
+}

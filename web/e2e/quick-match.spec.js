@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { board, currentMover, newPlayer, seatOnTurn } from './helpers.js';
+import { cuttableSocket } from './socket-cut.js';
 
 test('two quick-match players are paired and the game starts by itself', async ({ browser }) => {
 	const first = await newPlayer(browser, 'An');
@@ -21,6 +22,34 @@ test('two quick-match players are paired and the game starts by itself', async (
 	} finally {
 		await first.context.close();
 		await second.context.close();
+	}
+});
+
+test('a dropped socket goes back in the queue by itself', async ({ browser }) => {
+	const first = await newPlayer(browser, 'An');
+	const second = await newPlayer(browser, 'Bình');
+	const third = await newPlayer(browser, 'Cường');
+	const socket = await cuttableSocket(first.page);
+	try {
+		await first.page.getByTestId('quick-match').click();
+		await expect(first.page.getByTestId('cancel-quick-match')).toBeVisible();
+
+		await socket.cut();
+		await expect(first.page.getByTestId('cancel-quick-match')).toBeVisible();
+		await expect(first.page.getByText('Đã kết nối')).toBeVisible();
+
+		// A routed close does not always reach the server, so the old connection may
+		// still hold the first place in line. Two strangers cover either case.
+		await second.page.getByTestId('quick-match').click();
+		await expect(second.page.getByTestId('cancel-quick-match').or(board(second.page))).toBeVisible();
+		await third.page.getByTestId('quick-match').click();
+
+		await expect(board(first.page)).toBeVisible();
+		await expect(first.page.getByTestId('resume-failed')).toHaveCount(0);
+	} finally {
+		await first.context.close();
+		await second.context.close();
+		await third.context.close();
 	}
 });
 

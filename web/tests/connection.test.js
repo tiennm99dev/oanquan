@@ -12,7 +12,14 @@ import {
 	ServerMessageSchema
 } from '../src/lib/proto/oanquan/v1/game_pb.js';
 import { game } from '../src/lib/stores/game.svelte.js';
-import { connect, disconnect } from '../src/lib/ws/connection.svelte.js';
+import { settings } from '../src/lib/stores/settings.svelte.js';
+import {
+	Status,
+	connect,
+	connection,
+	disconnect,
+	renamedSinceHello
+} from '../src/lib/ws/connection.svelte.js';
 import { receive } from './component-support.js';
 
 const RESUME_KEY = 'oanquan.resumeToken';
@@ -107,6 +114,58 @@ describe('opening a socket for a game of its own', () => {
 
 		expect(sessionStorage.getItem(RESUME_KEY)).toBe('fresh-token');
 		expect(sockets).toHaveLength(1);
+	});
+});
+
+describe('getting the network back', () => {
+	it('reconnects at once when the browser says it is online', () => {
+		connect();
+		sockets[0].open();
+		sockets[0].readyState = 3;
+		sockets[0].onclose();
+
+		window.dispatchEvent(new Event('online'));
+
+		expect(sockets).toHaveLength(2);
+	});
+
+	it('reconnects at once when the page becomes visible again', () => {
+		connect();
+		sockets[0].open();
+		sockets[0].readyState = 3;
+		sockets[0].onclose();
+
+		document.dispatchEvent(new Event('visibilitychange'));
+
+		expect(sockets).toHaveLength(2);
+	});
+});
+
+describe('a client the server stopped for good', () => {
+	it('is replaced by the next request for a socket', () => {
+		connect();
+		sockets[0].open();
+		sockets[0].deliver('error', { code: 'session_idle', message: '' });
+		sockets[0].readyState = 3;
+		sockets[0].onclose();
+		expect(connection.status).toBe(Status.CLOSED);
+
+		connect();
+
+		expect(sockets).toHaveLength(2);
+	});
+});
+
+describe('the name a socket said hello under', () => {
+	it('is noticed when the field changes afterwards', () => {
+		settings.setNickname('TenCu');
+		connect();
+		sockets[0].open();
+		expect(renamedSinceHello()).toBe(false);
+
+		settings.setNickname('TenMoi');
+
+		expect(renamedSinceHello()).toBe(true);
 	});
 });
 

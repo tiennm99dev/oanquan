@@ -17,6 +17,19 @@ const state = $state({ status: Status.CLOSED });
 /** @type {ReturnType<typeof createClient> | null} */
 let client = null;
 
+// The name the current socket's Hello carried, or will when it opens.
+let helloName = '';
+
+// A socket from before a network change or a sleeping tab is usually dead without
+// knowing it, and this is when somebody is looking. The client decides what to do.
+if (typeof window !== 'undefined') {
+	const wake = () => {
+		if (document.visibilityState !== 'hidden') client?.wake();
+	};
+	window.addEventListener('online', wake);
+	document.addEventListener('visibilitychange', wake);
+}
+
 /**
  * Opens the socket if it is not already open. Safe to call from any route.
  * @param {{ freshSession?: boolean }} [options] - `freshSession` forgets any
@@ -25,10 +38,14 @@ let client = null;
  *   already exists: that socket's token belongs to the game it is in.
  */
 export function connect({ freshSession = false } = {}) {
-	if (client) return;
+	// A client that has stopped for good, whether told to or because the server
+	// said reconnecting is pointless, will not come back by itself. Somebody asking
+	// for a socket is the reason to try again.
+	if (client && client.status() !== Status.CLOSED) return;
 	if (freshSession) forgetStoredSession();
+	helloName = settings.state.nickname;
 	client = createClient({
-		nickname: () => settings.state.nickname,
+		nickname: () => (helloName = settings.state.nickname),
 		onMessage: (msg) => game.apply(msg),
 		// Runs before the refusing error itself is applied, so the board is
 		// cleared first and the error is still shown afterwards.
@@ -38,6 +55,16 @@ export function connect({ freshSession = false } = {}) {
 		}
 	});
 	client.connect();
+}
+
+/**
+ * Whether the name in the field is no longer the one this socket introduced the
+ * player under. Hello carries it once, so the only way to change it is another
+ * socket, and a screen must only ask for that while it holds no seat.
+ * @returns {boolean}
+ */
+export function renamedSinceHello() {
+	return !!client && helloName !== settings.state.nickname;
 }
 
 /**

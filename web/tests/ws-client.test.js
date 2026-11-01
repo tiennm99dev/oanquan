@@ -17,6 +17,7 @@ import {
 	LIVENESS_TIMEOUT_MS,
 	PING_INTERVAL_MS,
 	Status,
+	WAKE_PROBE_MS,
 	createClient,
 	forgetStoredSession,
 	hasStoredSession,
@@ -613,6 +614,62 @@ describe('backoff and the handshake', () => {
 	});
 });
 
+describe('waking up', () => {
+	it('reconnects at once when there is no socket, skipping the backoff', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().drop();
+		const opened = h.sockets.length;
+
+		h.client.wake();
+
+		expect(h.sockets.length).toBe(opened + 1);
+	});
+
+	it('leaves a socket alone when it answers the probe', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		const socket = h.last();
+
+		h.client.wake();
+		socket.deliver(serverMsg('pong', { clientTimeMs: 1n, serverTimeMs: 2n }));
+		h.timers.flush();
+
+		expect(socket.closed).toBe(false);
+	});
+
+	it('abandons a socket that does not answer the probe', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		const socket = h.last();
+
+		h.client.wake();
+		const delay = h.timers.delays.at(-1);
+		expect(delay).toBe(WAKE_PROBE_MS);
+		h.setClock(1000 + WAKE_PROBE_MS);
+		h.timers.flush();
+
+		expect(socket.closed).toBe(true);
+	});
+
+	it('stays down after a server error that reconnecting cannot fix', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		h.last().deliver(serverMsg('error', { code: 'session_idle', message: '' }));
+		h.last().drop();
+		const opened = h.sockets.length;
+
+		h.client.wake();
+		h.timers.flush();
+
+		expect(h.sockets.length).toBe(opened);
+		expect(h.client.status()).toBe(Status.CLOSED);
+	});
+});
+
 describe('a socket that dies without closing', () => {
 	/**
 	 * Fires the ping timer `ticks` times, advancing the clock by one interval
@@ -631,18 +688,46 @@ describe('a socket that dies without closing', () => {
 		return clock;
 	}
 
-	it('is closed by the client once frames stop arriving', () => {
-		// A connection that fails without closing leaves onclose unfired, so the
-		// page would keep showing a live connection and a running countdown over
-		// a socket nothing can reach.
+	it('is abandoned once frames stop arriving, with no wait for onclose', () => {
+		// A black-holed socket holds onclose back until its closing handshake gives
+		// up, which outlasts the server's reconnect window. This fake never fires
+		// onclose at all, and the reconnect still has to happen.
 		const h = setup();
 		h.client.connect();
 		h.last().open();
 		const socket = h.last();
+		const opened = h.sockets.length;
 
 		tick(h, LIVENESS_TIMEOUT_MS / PING_INTERVAL_MS + 1, 1000);
 
 		expect(socket.closed).toBe(true);
+		expect(h.client.status()).not.toBe(Status.OPEN);
+		h.timers.flush();
+		expect(h.sockets.length).toBe(opened + 1);
+	});
+
+	it('ignores a late onclose from a socket it abandoned', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		const socket = h.last();
+		tick(h, LIVENESS_TIMEOUT_MS / PING_INTERVAL_MS + 1, 1000);
+		h.timers.flush();
+		const replacement = h.last();
+		replacement.open();
+
+		expect(socket.onclose).toBeNull();
+		expect(socket.onmessage).toBeNull();
+		expect(h.client.status()).toBe(Status.OPEN);
+	});
+
+	it('refuses to send on a socket it has abandoned, so the caller can say so', () => {
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		tick(h, LIVENESS_TIMEOUT_MS / PING_INTERVAL_MS + 1, 1000);
+
+		expect(h.client.send(quickMatch())).toBe(false);
 	});
 
 	it('leaves a socket alone while frames are still arriving', () => {

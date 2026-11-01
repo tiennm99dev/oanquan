@@ -30,6 +30,9 @@
 
 	/** @type {number | null} */
 	let chosen = $state(null);
+	// A move the socket would not take. The buttons look live until the status
+	// catches up, and pressing one must not simply do nothing.
+	let notSent = $state(false);
 	/** @type {HTMLElement | undefined} */
 	let table = $state();
 
@@ -59,6 +62,28 @@
 		if (chosen !== null && !enabled.includes(chosen)) chosen = null;
 	});
 
+	$effect(() => {
+		if (online) notSent = false;
+	});
+
+	// Choosing a move unmounts the arrows that held the focus, which leaves a keyboard
+	// player at the top of the page. When a turn comes round with the focus nowhere,
+	// it goes to the board. Focus anywhere else is the player's own doing and stays.
+	$effect(() => {
+		if (!myTurn) return;
+		untrack(() => {
+			const active = document.activeElement;
+			if (active && active !== document.body) return;
+			focusIn('[data-legal="true"]');
+		});
+	});
+
+	/** @param {string} selector */
+	function focusIn(selector) {
+		const element = table?.querySelector(selector);
+		if (element instanceof HTMLElement) element.focus({ preventScroll: true });
+	}
+
 	/** @param {number} square */
 	function choose(square) {
 		chosen = chosen === square ? null : square;
@@ -67,7 +92,8 @@
 	/** @param {number} direction */
 	function pick(direction) {
 		if (chosen === null) return;
-		if (sendMove(chosen, direction)) chosen = null;
+		notSent = !sendMove(chosen, direction);
+		if (!notSent) chosen = null;
 	}
 
 	/** @param {KeyboardEvent} event */
@@ -94,6 +120,9 @@
 
 	{#if banner}{@render banner()}{/if}
 
+	{#if notSent}
+		<AlertBanner testid="move-not-sent">{t.moveNotSent}</AlertBanner>
+	{/if}
 	{#if s.rejection}
 		<AlertBanner testid="move-rejected">{s.rejection}</AlertBanner>
 	{/if}

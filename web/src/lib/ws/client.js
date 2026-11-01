@@ -31,10 +31,19 @@ export const PING_INTERVAL_MS = 5000;
  * A connection that fails without closing — a phone leaving coverage, a laptop
  * suspending, a network dropping every packet — leaves `onclose` unfired, so
  * the page would keep showing a live connection and a running countdown over a
- * socket nothing can reach. The server's own ping catches it eventually; this
- * catches it inside one turn, which is when the player is looking.
+ * socket nothing can reach. Waiting on the browser is not enough either: closing
+ * such a socket holds `onclose` back until its closing handshake gives up, which
+ * outlasts the server's reconnect window. So past this the socket is abandoned on
+ * the spot and a new one started, inside the window that keeps the seat.
  */
 export const LIVENESS_TIMEOUT_MS = 3 * PING_INTERVAL_MS;
+
+/**
+ * How long a socket gets to answer a probe when there is reason to doubt it: the
+ * network just came back, or the page just became visible. Silence on a socket
+ * that stopped working is the likely outcome of both, and the player is looking.
+ */
+export const WAKE_PROBE_MS = 3000;
 
 /**
  * Server errors that reconnecting cannot fix.
@@ -42,9 +51,11 @@ export const LIVENESS_TIMEOUT_MS = 3 * PING_INTERVAL_MS;
  * The server closes the socket after refusing a `Hello` it cannot speak to, and
  * the next attempt would send the same rejected handshake. Without this the
  * client reconnects every half second forever after a deploy that bumps the
- * protocol.
+ * protocol. A socket closed for sitting idle with no game is the same: coming
+ * straight back would just start the same wait, and the next request opens a new
+ * one anyway.
  */
-const TERMINAL_ERROR_CODES = new Set(['protocol_version_mismatch']);
+const TERMINAL_ERROR_CODES = new Set(['protocol_version_mismatch', 'session_idle']);
 
 const RESUME_KEY = 'oanquan.resumeToken';
 
@@ -158,6 +169,8 @@ export function createClient({
 	let reconnectTimer = null;
 	/** @type {ReturnType<typeof setTimeout> | null} */
 	let pingTimer = null;
+	/** @type {ReturnType<typeof setTimeout> | null} */
+	let probeTimer = null;
 	let clockOffsetMs = 0;
 	/** @type {{ rtt: number, offset: number }[]} */
 	let clockSamples = [];
@@ -208,6 +221,32 @@ export function createClient({
 			cancel(pingTimer);
 			pingTimer = null;
 		}
+		stopProbe();
+	}
+
+	function stopProbe() {
+		if (probeTimer !== null) {
+			cancel(probeTimer);
+			probeTimer = null;
+		}
+	}
+
+	/**
+	 * Gives up on the current socket without waiting for it to agree. Its handlers
+	 * go first, so a late `onclose` cannot act on a client that has moved on.
+	 */
+	function abandonSocket() {
+		const ws = socket;
+		stopPing();
+		socket = null;
+		if (ws) {
+			ws.onopen = null;
+			ws.onmessage = null;
+			ws.onclose = null;
+			ws.onerror = null;
+			ws.close();
+		}
+		scheduleReconnect();
 	}
 
 	function schedulePing() {
@@ -222,10 +261,7 @@ export function createClient({
 			const onTime = now() - due <= PING_INTERVAL_MS;
 
 			if (onTime && now() - lastFrameAt > LIVENESS_TIMEOUT_MS) {
-				// Closing it ourselves is what turns a silently dead socket into
-				// an onclose, and therefore into a reconnect.
-				stopPing();
-				socket?.close();
+				abandonSocket();
 				return;
 			}
 			send(ping(now()));
@@ -290,6 +326,7 @@ export function createClient({
 				return;
 			}
 			lastFrameAt = now();
+			stopProbe();
 			intercept(msg);
 			onMessage(msg);
 		};
@@ -400,6 +437,26 @@ export function createClient({
 			attempt = 0;
 			open();
 			return true;
+		},
+		/**
+		 * There is new reason to doubt the connection: the network came back, or
+		 * the page became visible again. With no socket, try now. With one that
+		 * looks open, make it prove it, because a socket from before a network
+		 * change is usually dead without knowing it. A healthy one answers and is
+		 * left alone, which a blind reconnect would not do.
+		 */
+		wake() {
+			if (stopReconnecting) return;
+			if (!socket) {
+				this.reconnectNow();
+				return;
+			}
+			if (socket.readyState !== 1 || probeTimer !== null) return;
+			send(ping(now()));
+			probeTimer = schedule(() => {
+				probeTimer = null;
+				abandonSocket();
+			}, WAKE_PROBE_MS);
 		},
 		/** Deliberate teardown: no reconnect follows. */
 		close() {

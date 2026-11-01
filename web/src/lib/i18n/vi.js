@@ -51,6 +51,8 @@ export const t = {
 	// Contains the label the unarmed button carries, so the control reads as
 	// the same control asking again. Leaving always loses, so it says so.
 	leaveGameSure: 'Rời ván là thua. Bấm lần nữa',
+	leaveSoloSure: 'Rời ván? Bấm lần nữa',
+	moveNotSent: 'Chưa gửi được nước đi vì mất kết nối. Đang kết nối lại…',
 
 	yourTurn: 'Đến lượt bạn',
 	playerTurn: 'Đến lượt {name}',

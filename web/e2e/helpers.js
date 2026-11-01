@@ -212,11 +212,12 @@ export async function openRoute(page, path) {
  * people on two machines would be. The caller closes `context`.
  * @param {import('@playwright/test').Browser} browser
  * @param {string} name
+ * @param {{ viewport?: { width: number, height: number } }} [options]
  * @returns {Promise<{ context: import('@playwright/test').BrowserContext, page: import('@playwright/test').Page }>}
  */
-export async function newPlayer(browser, name) {
+export async function newPlayer(browser, name, options = {}) {
 	const { baseURL, reducedMotion } = test.info().project.use;
-	const context = await browser.newContext({ baseURL, reducedMotion });
+	const context = await browser.newContext({ baseURL, reducedMotion, ...options });
 	const page = await context.newPage();
 	await openRoute(page, '/online');
 	await setNickname(page, name);
@@ -296,6 +297,16 @@ export async function readyAndStart(owner, ...guests) {
 	const start = owner.getByTestId('start-game');
 	await expect(start).toBeEnabled();
 	await start.click();
+}
+
+/**
+ * Leaves a running game the way a player does. It takes two presses, and it forfeits.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function forfeit(page) {
+	const leave = page.getByTestId('leave-game');
+	await leave.click();
+	await leave.click();
 }
 
 /**
