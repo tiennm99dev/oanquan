@@ -7,6 +7,7 @@
 	import ConnectionBadge from '$lib/components/ConnectionBadge.svelte';
 	import GameTable from '$lib/components/GameTable.svelte';
 	import Lobby from '$lib/components/Lobby.svelte';
+	import LobbyActions from '$lib/components/LobbyActions.svelte';
 	import NicknameInput from '$lib/components/NicknameInput.svelte';
 	import PlayerStatus from '$lib/components/PlayerStatus.svelte';
 	import ResultPanel from '$lib/components/ResultPanel.svelte';
@@ -452,13 +453,18 @@
 					{#snippet after()}
 						{#if game.state.phase === 'over'}
 							<!-- No rematch control: the room is still here, and the next game is
-							     agreed in the lobby below exactly as the last one was. -->
-							<ResultPanel onhome={goHome} />
+							     agreed the same way the last one was, from inside the result. -->
+							<ResultPanel onhome={goHome}>
+								{#snippet next()}
+									<LobbyActions
+										actionHeld={!!session.state.heldAction}
+										onready={ready}
+										onstart={start}
+									/>
+								{/snippet}
+							</ResultPanel>
 							<Lobby
 								compact
-								actionHeld={!!session.state.heldAction}
-								onready={ready}
-								onstart={start}
 								onleave={leave}
 							/>
 						{/if}

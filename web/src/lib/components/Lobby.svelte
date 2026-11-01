@@ -1,11 +1,10 @@
 <script>
-	import AlertBanner from '$lib/components/AlertBanner.svelte';
 	import ConnectionBadge from '$lib/components/ConnectionBadge.svelte';
+	import LobbyActions from '$lib/components/LobbyActions.svelte';
 	import PlayerStatus from '$lib/components/PlayerStatus.svelte';
 	import RoomCodePanel from '$lib/components/RoomCodePanel.svelte';
 	import { fill, t } from '$lib/i18n/vi.js';
 	import { game } from '$lib/stores/game.svelte.js';
-	import { Status, connection } from '$lib/ws/connection.svelte.js';
 
 	/**
 	 * The room between games. Everything it renders comes from the last
@@ -15,23 +14,26 @@
 	 *
 	 * `compact` is the lobby that appears under a finished game's result rather
 	 * than as the whole screen: the room code shrinks to one line and the board
-	 * above already carries the connection state and the away banners.
+	 * above already carries the connection state and the away banners, and the
+	 * result carries the button that starts the next game.
 	 *
-	 * The callbacks report whether the request actually reached the server. A
-	 * socket that has just dropped answers `false` and holds the request for
-	 * the caller to retry once the socket reopens — `actionHeld` is that
-	 * retry showing here, so the banner clears itself once it lands rather
-	 * than being a one-shot flag this component would have no way to know
-	 * had gone stale.
+	 * `actionHeld`, `onready` and `onstart` go to LobbyActions, so only the full
+	 * lobby needs them.
 	 * @type {{
 	 *   compact?: boolean,
 	 *   actionHeld?: boolean,
-	 *   onready: (ready: boolean) => boolean,
-	 *   onstart: () => boolean,
+	 *   onready?: (ready: boolean) => boolean,
+	 *   onstart?: () => boolean,
 	 *   onleave: () => void
 	 * }}
 	 */
-	let { compact = false, actionHeld = false, onready, onstart, onleave } = $props();
+	let {
+		compact = false,
+		actionHeld = false,
+		onready = () => false,
+		onstart = () => false,
+		onleave
+	} = $props();
 
 	const s = $derived(game.state);
 	// The seats nobody is in yet, drawn so a room that is waiting on people
@@ -42,11 +44,6 @@
 	const empties = $derived(
 		compact ? [] : Array.from({ length: game.freeSeats }, (_, i) => i)
 	);
-	const shortHanded = $derived(s.roomPlayers.length < s.minPlayers);
-	const offline = $derived(connection.status !== Status.OPEN);
-	// The owner is who everybody else is waiting on, so the hint has to stop
-	// telling a ready guest to keep waiting once the owner has dropped.
-	const ownerAway = $derived(s.roomPlayers.some((p) => p.isOwner && !p.connected));
 </script>
 
 <section class="lobby" class:compact aria-label={t.lobbyTitle}>
@@ -111,55 +108,9 @@
 		<PlayerStatus />
 	{/if}
 
-	<p class="hint">
-		{#if ownerAway}
-			{t.ownerAway}
-		{:else if game.isOwner && shortHanded}
-			{fill(t.ownerNeedsMore, { n: s.minPlayers })}
-		{:else if game.isOwner}
-			{t.ownerStartsHint}
-		{:else if game.isReady}
-			{t.waitingForStart}
-		{:else}
-			{t.guestReadyHint}
-		{/if}
-	</p>
-
-	<!--
-		Where the button is, not in the chat panel below the fold: every refusal
-		the lobby can produce answers a button, and down there "Bắt đầu" would look
-		broken.
-	-->
-	{#if s.error}
-		<AlertBanner testid="lobby-error" ondismiss={() => game.clearError()}>{s.error}</AlertBanner>
-	{:else if actionHeld}
-		<AlertBanner testid="lobby-unsent">{t.reconnecting}</AlertBanner>
+	{#if !compact}
+		<LobbyActions {actionHeld} {onready} {onstart} />
 	{/if}
-
-	<div class="actions">
-		{#if game.isOwner}
-			<button
-				type="button"
-				class="primary"
-				disabled={!s.canStart || offline}
-				data-testid="start-game"
-				onclick={() => onstart()}
-			>
-				{t.startGame}
-			</button>
-		{:else}
-			<button
-				type="button"
-				class="primary"
-				class:on={game.isReady}
-				disabled={offline}
-				data-testid="ready"
-				onclick={() => onready(!game.isReady)}
-			>
-				{game.isReady ? t.unready : t.ready}
-			</button>
-		{/if}
-	</div>
 
 	<!-- Disabled rather than hidden while ready: the rule is worth seeing, and
 	     a button that vanishes reads as a bug. Not gated on the connection —
@@ -273,56 +224,6 @@
 		color: var(--danger);
 	}
 
-
-	.hint {
-		margin: 0;
-		color: var(--text-muted);
-		font-size: var(--text-2);
-		text-align: center;
-	}
-
-	.actions {
-		display: flex;
-		gap: var(--space-2);
-	}
-
-	.actions button {
-		flex: 1;
-		/* Still a full 44px: readying and starting are what a player came
-		   here to press. */
-		min-height: 44px;
-		padding: var(--space-3) var(--space-3);
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-sm);
-		background: var(--surface);
-		font-weight: 600;
-	}
-
-	.actions .primary {
-		border-color: transparent;
-		background: var(--accent);
-		color: var(--accent-text);
-		transition: background-color 150ms ease-out;
-	}
-
-	.actions .primary:hover:not(:disabled) {
-		background: var(--accent-hover);
-	}
-
-	.actions .primary:active:not(:disabled) {
-		background: var(--accent-pressed);
-	}
-
-	.actions .primary.on {
-		background: var(--surface-alt);
-		color: var(--text-muted);
-	}
-
-	.actions button:disabled {
-		background: var(--surface-alt);
-		border-color: var(--border);
-		color: var(--text-muted);
-	}
 
 	.leave {
 		align-self: center;

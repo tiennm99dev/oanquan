@@ -12,10 +12,11 @@
 	 * before anybody looks at a count that did not decide it.
 	 *
 	 * `onrematch` is for bot and same-device games. An online room has no such
-	 * control: the next game is agreed in the lobby that appears beneath.
-	 * @type {{ onrematch?: () => void, onhome?: () => void }}
+	 * control: `next` carries what starts the next game there, inside the panel
+	 * so a phone player sees it with the verdict and does not have to find it.
+	 * @type {{ onrematch?: () => void, onhome?: () => void, next?: import('svelte').Snippet }}
 	 */
-	let { onrematch, onhome } = $props();
+	let { onrematch, onhome, next } = $props();
 
 	const s = $derived(game.state);
 	const result = $derived(s.result);
@@ -71,13 +72,16 @@
 	<section
 		bind:this={panel}
 		class="result"
-		role="status"
 		data-testid="result"
 		data-winner={winnerKey}
 		data-reason={REASON_KEYS[result.reason] ?? 'unspecified'}
 	>
-		<h2>{headline}</h2>
-		<p class="reason">{endReasonMessages[result.reason] ?? ''}</p>
+		<!-- Only the verdict is announced: a live region holding the buttons would
+		     read them out again whenever a readiness hint beside them changes. -->
+		<div class="verdict" role="status">
+			<h2>{headline}</h2>
+			<p class="reason">{endReasonMessages[result.reason] ?? ''}</p>
+		</div>
 
 		<table>
 			<caption>{forfeit ? t.breakdownForfeitTitle : t.breakdownTitle}</caption>
@@ -127,6 +131,8 @@
 			<span class="hint">{t.uncountedHint}</span>
 		</p>
 
+		{#if next}{@render next()}{/if}
+
 		{#if onrematch || onhome}
 			<div class="actions">
 				{#if onrematch}
@@ -152,6 +158,12 @@
 		border-radius: var(--radius);
 		background: var(--surface);
 		box-shadow: var(--shadow);
+	}
+
+	.verdict {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
 	}
 
 	h2 {

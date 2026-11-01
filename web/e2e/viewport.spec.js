@@ -6,6 +6,7 @@ import {
 	forfeit,
 	joinRoom,
 	newPlayer,
+	playUntilOver,
 	readCounts,
 	readyAndStart,
 	seatOnTurn,
@@ -69,6 +70,56 @@ test.describe('the result table at phone width', () => {
 			}
 		});
 	}
+});
+
+test.describe('the next game at phone width', () => {
+	const SMALL_PHONE = { width: 360, height: 640 };
+
+	/**
+	 * Whether the control is inside the part of the scrolling page a player can
+	 * see, without them having scrolled at all.
+	 * @param {import('@playwright/test').Locator} control
+	 */
+	async function isOnScreen(control) {
+		return control.evaluate((el) => {
+			const box = el.getBoundingClientRect();
+			const seen = document.querySelector('main').getBoundingClientRect();
+			return box.top >= seen.top && box.bottom <= seen.bottom;
+		});
+	}
+
+	test('the result shows both players how to start the next game', async ({ browser }) => {
+		const owner = await newPlayer(browser, 'Nguyễn Thị Thuỳ Dươn', { viewport: SMALL_PHONE });
+		const guest = await newPlayer(browser, 'Trương Hoàng Minh An', { viewport: SMALL_PHONE });
+		try {
+			const code = await createRoom(owner.page);
+			await joinRoom(guest.page, code);
+			await readyAndStart(owner.page, guest.page);
+			await expect(board(guest.page)).toBeVisible();
+			await playUntilOver([owner.page, guest.page], { clock: true });
+
+			for (const [page, testid] of [
+				[owner.page, 'start-game'],
+				[guest.page, 'ready']
+			]) {
+				const control = page.getByTestId(testid);
+				await expect(control).toBeVisible();
+				await expect.poll(() => isOnScreen(control), `${testid} needs no scrolling`).toBe(true);
+				const box = await control.boundingBox();
+				expect(box.height, `${testid} height`).toBeGreaterThanOrEqual(MIN_TOUCH_PX);
+			}
+			await expect
+				.poll(() => isOnScreen(guest.page.getByTestId('result').locator('h2')), 'the verdict stays in view')
+				.toBe(true);
+
+			// The control works from there, and the next game starts.
+			await readyAndStart(owner.page, guest.page);
+			await expect(guest.page.getByTestId('result')).toBeHidden();
+		} finally {
+			await owner.context.close();
+			await guest.context.close();
+		}
+	});
 });
 
 test.describe('phone-sized viewport', () => {
