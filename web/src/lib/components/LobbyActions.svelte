@@ -120,7 +120,9 @@
 		background: var(--accent-pressed);
 	}
 
-	.actions .primary.on {
+	.actions .primary.on,
+	.actions .primary.on:hover:not(:disabled),
+	.actions .primary.on:active:not(:disabled) {
 		background: var(--surface-alt);
 		color: var(--text-muted);
 	}
