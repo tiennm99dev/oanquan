@@ -116,7 +116,7 @@ func (p *Position) isLegal(m Move) bool {
 // isEmpty reports whether sq holds no small stones and no quan stone. Only this
 // predicate decides whether a next square acts as a gap before a capture.
 func (p *Position) isEmpty(sq uint8) bool {
-	return p.Small[sq] == 0 && !(isQuanSquare(sq) && p.HasQuan[quanIndex(sq)])
+	return p.Small[sq] == 0 && (!isQuanSquare(sq) || !p.HasQuan[quanIndex(sq)])
 }
 
 func (p *Position) rowEmpty(s Seat) bool {
