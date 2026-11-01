@@ -3,3 +3,7 @@ Copyright 2026 the oanquan authors
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file at the
 repository root.
+
+The images and fonts under web/static/art and web/static/fonts have their own
+sources and licences, including AI-generated images and a font under the SIL Open
+Font License 1.1. See web/static/art/ATTRIBUTION.md.
