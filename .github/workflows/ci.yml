@@ -1,0 +1,223 @@
+# Tests, packaging and publishing.
+#
+# The wire contract has its own workflow: see proto.yml.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: server/go.sum
+
+      - name: Vet
+        run: go vet ./...
+        working-directory: server
+
+      # gofmt -l lists files that are not gofmt-clean; -d would only show the
+      # diff. Non-empty output is the failure signal, so it decides the exit
+      # code itself rather than leaning on the emptiness of a report nobody
+      # reads.
+      - name: Format check
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+        working-directory: server
+
+      # Default linters only: this is a signal every PR has to pass, not a
+      # style debate, so nothing beyond golangci-lint's own defaults is
+      # enabled here.
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          working-directory: server
+
+      # The module's go directive is only the minimum. CI runs the newest
+      # toolchain, the way the image's golang:1 does, so vet and race results
+      # come from the compiler that ships. govulncheck reads the call graph
+      # against the current advisory database.
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: server
+
+      # -race because the whole transport layer is goroutines and timers, and a
+      # data race there is exactly the kind of defect that passes without it.
+      # -short because the strength test and the full simulation would pass
+      # Go's default package timeout under the race detector.
+      - name: Test under the race detector
+        run: go test ./... -race -short
+        working-directory: server
+
+      - name: Full rules and bot counts
+        run: go test ./internal/rules ./internal/bot
+        working-directory: server
+
+  web:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+        working-directory: web
+
+      - name: Type check
+        run: npm run check
+        working-directory: web
+
+      - name: Lint
+        run: npm run lint
+        working-directory: web
+
+      # Runtime dependencies only: the frontend ships as static files, so a
+      # dev-tool advisory cannot reach production.
+      - name: Audit
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: web
+
+      # npm test builds first, so this also proves the bundle compiles.
+      - name: Test
+        run: npm test
+        working-directory: web
+
+  e2e:
+    name: End to end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+        working-directory: web
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+        working-directory: web
+
+      - name: Run the suite
+        run: npm run test:e2e
+        working-directory: web
+
+      # test-results holds the traces a failure leaves behind, which is what is
+      # actually worth downloading; the HTML report is not generated here.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-traces
+          path: web/test-results/
+          retention-days: 7
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    needs: [go, web, e2e]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker build -t oanquan:ci .
+
+      - name: It serves a game
+        run: |
+          set -eu
+          docker run -d --name oanquan -p 8080:8080 oanquan:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://localhost:8080/healthz
+          # The image has no curl, so the HEALTHCHECK command is the binary
+          # itself; run it the way the container runtime does.
+          docker exec oanquan /app/oanquan-server -healthcheck
+          # A deep link is a client route, so the binary has to answer it with
+          # the app shell rather than a 404.
+          curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8080/online | grep -qx 200
+          docker rm -f oanquan
+
+  publish:
+    name: Publish image
+    runs-on: ubuntu-latest
+    needs: [go, web, e2e, image]
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # git describe needs the tags and the history back to them.
+          fetch-depth: 0
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # latest=false because the raw entry already says when latest moves: on
+      # every publish, so a push to main is what `:latest` tracks.
+      - name: Derive the tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/tiennm99dev/oanquan
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest
+            type=semver,pattern={{major}}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.version.outputs.version }}

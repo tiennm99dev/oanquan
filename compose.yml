@@ -1,0 +1,20 @@
+services:
+  oanquan:
+    build:
+      context: .
+    restart: unless-stopped
+    # The image sets OANQUAN_ADDR and OANQUAN_WEB_DIR, and every other OANQUAN_*
+    # setting has a working default (see docs/deployment.md), so nothing is
+    # declared here.
+    #
+    # No volumes: game state lives in memory only, so nothing on disk needs to
+    # survive a redeploy.
+    #
+    # No healthcheck block: the Dockerfile's HEALTHCHECK (the binary's own
+    # -healthcheck flag, since the distroless image has no curl or wget) is
+    # inherited by the container.
+    #
+    # The reverse proxy reaches the app over the compose network, so no host
+    # port is published; `expose` only documents the listen port.
+    expose:
+      - "8080"

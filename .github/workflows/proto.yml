@@ -1,0 +1,83 @@
+# Guards the WebSocket wire contract: the schema is well-formed, it has not
+# broken compatibility, and the committed generated code matches it.
+#
+# The suites that decode the cross-language fixtures run in ci.yml, where the
+# rest of the tests are.
+name: proto
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # buf breaking compares against an earlier commit, which needs real
+          # history.
+          fetch-depth: 0
+
+      # No version input, so the newest buf is used rather than an exact pin:
+      # updates arrive on the next run, and a breaking major would surface here
+      # before it could surprise a contributor's own machine.
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache-dependency-path: server/go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+        working-directory: web
+
+      - name: Lint the schema
+        run: buf lint
+
+      # This repo pushes straight to main, so on a push origin/main is the
+      # commit under test, and comparing with it would always pass. A push
+      # compares with the commit it replaced, and the first push, whose
+      # previous SHA is all zeros, has nothing to compare with.
+      #
+      # ref=origin/main, not branch=main: a pull_request checkout is a detached
+      # HEAD with no local main, and branch=main fails there with a git clone
+      # error rather than a breaking-change report.
+      - name: Reject breaking changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            against=origin/main
+          elif [ -z "${BEFORE//0/}" ]; then
+            echo "first push: nothing to compare with"
+            exit 0
+          else
+            against="$BEFORE"
+          fi
+          buf breaking --against ".git#ref=$against"
+
+      # A committed generated tree that no longer matches the schema is worse
+      # than no generated tree at all: it compiles, and it is wrong.
+      # --intent-to-add first: git diff ignores untracked files, so without it
+      # a plugin that starts emitting a new file passes this check while the
+      # committed tree is incomplete.
+      - name: Verify the committed generated code is in sync
+        run: |
+          buf generate
+          git add --intent-to-add -- server/gen web/src/lib/proto
+          git diff --exit-code -- server/gen web/src/lib/proto

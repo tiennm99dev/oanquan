@@ -1,0 +1,20 @@
+# Build artifacts and caches. Everything the image needs is built inside it,
+# so anything copied from the host is a chance for a stale file to ship.
+.git
+.github
+.tmp
+node_modules
+web/node_modules
+web/build
+web/.svelte-kit
+web/test-results
+web/playwright-report
+oanquan-server
+oanquan-server.exe
+plans
+docs
+.claude
+**/.claude
+.env*
+**/.env*
+*.md
