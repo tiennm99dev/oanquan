@@ -99,6 +99,7 @@ describe('opening a socket for a game of its own', () => {
 		connect({ freshSession: true });
 		sockets[0].open();
 		sockets[0].deliver('welcome', greeting);
+		sockets[0].deliver('gameStarted', { players: [] });
 
 		// A rematch asks again on the socket that already exists. That must
 		// not throw away the token the game in progress is resumable by.

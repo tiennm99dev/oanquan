@@ -216,10 +216,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	sess := newSession(s.hub.ctx, conn, s.hub, ip)
 	sess.run()
 
-	// The token has to outlive the socket by exactly the grace window: that is
-	// what a reconnect presents to reclaim its seat. Dropping it here, as the
-	// connection ends, would make every resume fail to find its game.
-	s.hub.expireToken(sess.resumeToken, s.cfg.GraceFor)
+	// A connection with no seat has nothing to come back to, so nothing of it is
+	// kept. Otherwise the token has to outlive the socket by exactly the grace
+	// window: that is what a reconnect presents to reclaim its seat.
+	if r, _ := sess.currentRoom(); r == nil {
+		s.hub.forget(sess)
+		return
+	}
+	s.hub.expireToken(sess.resumeToken, sess, s.cfg.GraceFor)
 }
 
 // immutablePrefix is where SvelteKit's adapter puts content-hashed assets.

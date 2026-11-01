@@ -540,13 +540,13 @@ func TestBusyRoomIsNotReportedAsGone(t *testing.T) {
 	for len(r.inputs) < cap(r.inputs) {
 		r.inputs <- lobbyInput{}
 	}
-	next.resumeFrom(prior)
+	next.resumeFrom(prior, "")
 	if got := queued(t, next); len(got) != 1 || errorCode(got[0]) != "busy" {
 		t.Errorf("resume into a busy room got %v, want busy", got)
 	}
 
 	r.cancel()
-	next.resumeFrom(prior)
+	next.resumeFrom(prior, "")
 	if got := queued(t, next); len(got) != 1 || errorCode(got[0]) != "session_not_resumable" {
 		t.Errorf("resume into a finished room got %v, want session_not_resumable", got)
 	}

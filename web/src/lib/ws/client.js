@@ -86,7 +86,7 @@ function safeSessionStorage() {
 }
 
 /**
- * Whether this tab holds a session the server might still be able to restore.
+ * Whether this tab held a seat the server might still be able to restore.
  *
  * A screen that would otherwise wait for the player to ask for something uses
  * this to reconnect straight away, so refreshing the page mid-game returns to
@@ -168,6 +168,11 @@ export function createClient({
 	let awaitingResume = false;
 	// Whether the Hello sent on the current socket carried a resume token.
 	let helloResumed = false;
+	// The token the current Welcome carried, until a frame shows it stands for a
+	// seat. Until then the stored token stays what it was, because it is the one
+	// the server still honours if this connection is lost, and a session with no
+	// seat has nothing a reload could restore.
+	let unseatedToken = '';
 	let status = Status.CLOSED;
 	// When a frame last arrived. Any frame counts: the point is whether the
 	// socket still carries traffic, not which message proved it.
@@ -306,9 +311,10 @@ export function createClient({
 	}
 
 	/**
-	 * Two messages are the transport's own business before the UI sees them:
-	 * Welcome carries the token a reconnect needs, and Pong is the clock probe.
-	 * Both are still forwarded, because the UI shows the accepted nickname.
+	 * Some messages are the transport's own business before the UI sees them:
+	 * Welcome carries the token a reconnect needs, the first frame that shows a
+	 * seat makes that token worth storing, and Pong is the clock probe. All are
+	 * still forwarded, because the UI shows the accepted nickname and the room.
 	 * @param {ServerMessage} msg
 	 */
 	function intercept(msg) {
@@ -330,8 +336,12 @@ export function createClient({
 			// would start again from the shortest delay.
 			attempt = 0;
 			awaitingResume = helloResumed;
-			if (payload.value.resumeToken) storeToken(payload.value.resumeToken);
+			unseatedToken = payload.value.resumeToken;
 			return;
+		}
+		if (unseatedToken && (payload.case === 'roomState' || payload.case === 'gameStarted')) {
+			storeToken(unseatedToken);
+			unseatedToken = '';
 		}
 		if (payload.case === 'error' && TERMINAL_ERROR_CODES.has(payload.value.code)) {
 			stopReconnecting = true;

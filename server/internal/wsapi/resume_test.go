@@ -98,6 +98,103 @@ func TestExpiredWindowForfeits(t *testing.T) {
 	}
 }
 
+// TestRetryWithTheOldTokenAfterADroppedResume: the replacement token exists only in a
+// Welcome the client may never have read. Losing that connection must not cost the
+// seat when the client comes back with the only token it has.
+func TestRetryWithTheOldTokenAfterADroppedResume(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 5 * time.Second})
+	host, guest, start, _ := pvpRoom(t, url)
+	token := host.welcome.GetResumeToken()
+
+	_ = host.conn.Close(websocket.StatusAbnormalClosure, "")
+	guest.await("room_state")
+
+	first := resumeAs(t, url, "Chủ phòng", token)
+	first.await("game_started")
+	guest.await("room_state")
+
+	_ = first.conn.Close(websocket.StatusAbnormalClosure, "")
+	guest.await("room_state")
+
+	second := resumeAs(t, url, "Chủ phòng", token)
+	restored := second.await("game_started").GetGameStarted()
+	if !proto.Equal(restored.GetPosition(), start.GetPosition()) {
+		t.Errorf("the retry resumed on %v, want %v", restored.GetPosition(), start.GetPosition())
+	}
+}
+
+// TestDroppedResumeWhoseConnectionDiedFirstKeepsTheSeat: the new connection is gone
+// before the room even takes the resume, so the seat must stay reachable through the
+// presented token.
+func TestDroppedResumeWhoseConnectionDiedFirstKeepsTheSeat(t *testing.T) {
+	r := handlerRoom(t, roomModePvP)
+	host, guest := offlineSession(t, 64), offlineSession(t, 64)
+	host.hub, host.resumeToken = r.hub, "first-token"
+	r.hub.register(host)
+	r.handleCreate(createInput{sess: host})
+	r.handleJoin(joinInput{sess: guest})
+
+	dead, retry := offlineSession(t, 64), offlineSession(t, 64)
+	dead.hub, dead.resumeToken = r.hub, "dead-token"
+	dead.close()
+	r.handleResume(resumeInput{player: "p1", sess: dead, prior: host, token: "first-token"})
+
+	prior, ok := r.hub.resumable("first-token")
+	if !ok || prior != dead {
+		t.Fatalf("the presented token resolves to %v (%v), want the connection that took the seat", prior, ok)
+	}
+	r.handleResume(resumeInput{player: "p1", sess: retry, prior: prior, token: "first-token"})
+	if r.seatOf("p1").sess != retry {
+		t.Error("the retry did not get the seat back")
+	}
+}
+
+// TestDisplacedTabCannotDisplaceTheOtherBack: a duplicated tab shares one token, and
+// each resume closes the other tab's socket. Unless one of them is refused, the two
+// take the seat from each other for as long as the window lasts.
+func TestDisplacedTabCannotDisplaceTheOtherBack(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 5 * time.Second})
+	host, _, _, _ := pvpRoom(t, url)
+	shared := host.welcome.GetResumeToken()
+
+	duplicate := dial(t, url)
+	duplicate.send(&pb.ClientMessage{Payload: &pb.ClientMessage_Hello{Hello: &pb.Hello{
+		ProtocolVersion: ProtocolVersion,
+		Nickname:        "Chủ phòng",
+		ResumeToken:     shared,
+	}}})
+	duplicateToken := duplicate.await("welcome").GetWelcome().GetResumeToken()
+	duplicate.await("game_started")
+
+	// The original tab comes back on the shared token and wins the seat...
+	original := resumeAs(t, url, "Chủ phòng", shared)
+	original.await("game_started")
+
+	// ...and the duplicate, which had stored its own, is told it is over.
+	again := resumeAs(t, url, "Chủ phòng", duplicateToken)
+	if code := again.errorCodeOf(); code != "session_not_resumable" {
+		t.Errorf("the displaced tab got %q, want session_not_resumable", code)
+	}
+}
+
+// TestPresentedTokenExpiresWithTheWindow: keeping the old token valid must not make it
+// valid for good.
+func TestPresentedTokenExpiresWithTheWindow(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	api, url := newTestServer(t, Config{GraceFor: grace})
+	host, _, _, _ := pvpRoom(t, url)
+	token := host.welcome.GetResumeToken()
+
+	_ = host.conn.Close(websocket.StatusAbnormalClosure, "")
+	back := resumeAs(t, url, "Chủ phòng", token)
+	back.await("game_started")
+
+	time.Sleep(grace + 200*time.Millisecond)
+	if _, ok := api.hub.resumable(token); ok {
+		t.Error("the presented token still resolves after its window")
+	}
+}
+
 // TestOldTokenCannotTakeARefilledSeat: seat ids are reused. A player who dropped and
 // lost the seat must be refused, not dropped into whoever holds the id now. Driven
 // directly because over the wire the token expires with the same window.

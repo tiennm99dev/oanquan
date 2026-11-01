@@ -94,6 +94,48 @@ func TestPerIPConnectionCapReleasesOnDisconnect(t *testing.T) {
 	second.hello("Hai")
 }
 
+// TestClosedSeatlessConnectionsAreNotRetained: such a connection can never be resumed,
+// so keeping it for the grace window lets churn alone hold one session per connect.
+func TestClosedSeatlessConnectionsAreNotRetained(t *testing.T) {
+	api, url := newTestServer(t, Config{GraceFor: time.Minute})
+
+	for range 20 {
+		c := dial(t, url)
+		c.hello("Người chơi")
+		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		api.hub.mu.Lock()
+		held := len(api.hub.sessions)
+		api.hub.mu.Unlock()
+		if held == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d closed seatless sessions still held", held)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestSeatedConnectionKeepsItsTokenAfterItCloses: the other half of the same rule. A
+// seat is what a resume comes back for, so its token outlives the socket.
+func TestSeatedConnectionKeepsItsTokenAfterItCloses(t *testing.T) {
+	api, url := newTestServer(t, Config{GraceFor: time.Minute})
+	c := dial(t, url)
+	welcome := c.hello("Chủ phòng")
+	c.createRoom()
+	c.await("room_state")
+	_ = c.conn.Close(websocket.StatusNormalClosure, "")
+	settle()
+
+	if _, ok := api.hub.resumable(welcome.GetResumeToken()); !ok {
+		t.Error("a seated connection's token did not outlive its socket")
+	}
+}
+
 // TestFrameFloodClosesTheConnection: a message that matches no dispatch arm
 // used to be free at line rate. Now every frame is metered before it is
 // decoded, and a flood is closed rather than throttled.

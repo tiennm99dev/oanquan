@@ -207,6 +207,9 @@
 			flush(open);
 			if (!open) {
 				if (inRoom) seatLost = true;
+				// The place in the queue went with the socket, and the player still
+				// wants a match: the next connection asks again.
+				if (game.state.queued) session.holdPendingJoin({ kind: 'quickMatch' });
 				return;
 			}
 			if (seatLost) {

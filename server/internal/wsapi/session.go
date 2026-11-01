@@ -108,6 +108,10 @@ var (
 type session struct {
 	id          string
 	resumeToken string
+	// resumedWith is the token the client presented to resume onto this
+	// connection, which also resolves here until the client has had time to learn
+	// resumeToken. Guarded by hub.mu.
+	resumedWith string
 	conn        *websocket.Conn
 	hub         *hub
 

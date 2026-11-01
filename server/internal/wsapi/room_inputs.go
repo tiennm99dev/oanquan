@@ -92,6 +92,9 @@ type resumeInput struct {
 	// has decided the resume is allowed, because closing it on a refusal would
 	// end the very game the client was trying to rejoin.
 	prior *session
+	// token is what the client presented, which stays valid until it has had time
+	// to learn the new connection's own.
+	token string
 }
 
 // botMoveInput is what the worker chose. It is dropped when the game has moved

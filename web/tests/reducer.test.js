@@ -187,6 +187,20 @@ describe('messages', () => {
 		expect(reduce({ ...started(), phase: 'over' }, msg('roomState', room)).phase).toBe('over');
 	});
 
+	it('drops a room when the server puts the player back in the queue', () => {
+		const room = { roomCode: 'K7M2QP', maxPlayers: 2, minPlayers: 2, players: [] };
+		const inRoom = reduce(initialState(), msg('roomState', room));
+		const state = reduce(inRoom, msg('quickMatchStatus', { queued: true }));
+		expect(state.queued).toBe(true);
+		expect(state.phase).toBe('idle');
+		expect(state.roomCode).toBe('');
+	});
+
+	it('gives up a place in the queue when a new connection says hello', () => {
+		const queued = reduce(initialState(), msg('quickMatchStatus', { queued: true }));
+		expect(reduce(queued, msg('welcome', { acceptedNickname: 'Minh' })).queued).toBe(false);
+	});
+
 	it('leaves a stale board for the lobby when the room says no game is running', () => {
 		const room = { roomCode: 'K7M2QP', maxPlayers: 2, minPlayers: 2, players: [] };
 		const state = reduce(started(), msg('roomState', { ...room, gameInProgress: false }));

@@ -286,7 +286,7 @@ func (s *session) handleHello(h *pb.Hello) error {
 	token := h.GetResumeToken()
 	switch prior, ok := s.hub.resumable(token); {
 	case ok && prior != s:
-		s.resumeFrom(prior)
+		s.resumeFrom(prior, token)
 	case token != "" && !ok:
 		// A token the server restarted since, or that outlived its grace window,
 		// resolves to nothing. Silence here would leave the client's resume latch
@@ -303,14 +303,14 @@ func (s *session) handleHello(h *pb.Hello) error {
 // Every failing branch has to say so. A token can outlive its room, and a client
 // that got a Welcome and then silence has nothing to render and no reason to stop
 // waiting.
-func (s *session) resumeFrom(prior *session) {
+func (s *session) resumeFrom(prior *session, token string) {
 	metrics.resumesAttempted.Add(1)
 	r, id := prior.currentRoom()
 	if r == nil {
 		s.send(errorMsg(codeSessionNotResumable))
 		return
 	}
-	if !r.send(resumeInput{player: id, sess: s, prior: prior}) {
+	if !r.send(resumeInput{player: id, sess: s, prior: prior, token: token}) {
 		// A room that has finished says so; one that is only busy is still there,
 		// and calling it gone would be a false statement.
 		if r.ctx.Err() != nil {

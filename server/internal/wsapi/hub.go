@@ -134,18 +134,59 @@ func (h *hub) register(s *session) {
 	h.sessions[s.resumeToken] = s
 }
 
-// unregister drops a session's resume entry once its grace window has passed.
-func (h *hub) unregister(token string) {
+// forget drops every token that resolves to s, for a connection that ended with no
+// seat: there is nothing to resume, and keeping it would let connection churn hold
+// one closed session per connect for a whole grace window.
+func (h *hub) forget(s *session) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.sessions, token)
+	h.dropTokensLocked(s)
+}
+
+func (h *hub) dropTokensLocked(s *session) {
+	for _, token := range []string{s.resumeToken, s.resumedWith} {
+		if h.sessions[token] == s {
+			delete(h.sessions, token)
+		}
+	}
 }
 
 // expireToken drops a resume entry once its grace window has passed, so a
 // disconnected player can reclaim their seat until then and the map does not
-// grow for every connection ever made.
-func (h *hub) expireToken(token string, after time.Duration) {
-	time.AfterFunc(after, func() { h.unregister(token) })
+// grow for every connection ever made. An entry that has since been handed to
+// another connection is that connection's to keep.
+func (h *hub) expireToken(token string, s *session, after time.Duration) {
+	time.AfterFunc(after, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.sessions[token] == s {
+			delete(h.sessions, token)
+		}
+	})
+}
+
+// handOverToken moves a seat's resume entries from prior to next, once a resume has
+// been accepted.
+//
+// The token the client presented stays valid, now for next. The replacement exists
+// only in a Welcome the client may never have received: spending the old one here
+// would mean one connection lost right after Hello cost the seat. It lasts a grace
+// window, the same as a dropped connection's own token.
+//
+// Everything else prior answered to goes, including its own token if that is not
+// what was presented. Two tabs holding one token, from a duplicated tab, therefore
+// settle: the one displaced holds a token that is now dead, and is refused rather
+// than displacing the other in turn.
+func (h *hub) handOverToken(presented string, prior, next *session, after time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dropTokensLocked(prior)
+	if presented == "" {
+		return
+	}
+	next.resumedWith = presented
+	h.sessions[presented] = next
+	h.expireToken(presented, next, after)
 }
 
 // resumable returns the prior session for a token, if it is still eligible.
@@ -417,14 +458,15 @@ func (h *hub) shutdown() {
 	for _, r := range h.rooms {
 		rooms = append(rooms, r)
 	}
-	sessions := make([]*session, 0, len(h.sessions))
+	// A set, because a resumed connection answers to two tokens.
+	sessions := make(map[*session]struct{}, len(h.sessions))
 	for _, s := range h.sessions {
-		sessions = append(sessions, s)
+		sessions[s] = struct{}{}
 	}
 	h.waiting = nil
 	h.mu.Unlock()
 
-	for _, s := range sessions {
+	for s := range sessions {
 		s.send(errorMsg(codeServerRestarting))
 	}
 	for _, r := range rooms {

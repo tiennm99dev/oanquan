@@ -233,8 +233,9 @@ export function reduce(state, msg) {
 	switch (payload.case) {
 		case 'welcome':
 			// The server sanitizes the requested name, so what it returns is the
-			// only name safe to display.
-			return { ...state, nickname: payload.value.acceptedNickname };
+			// only name safe to display. A place in the quick-match queue belongs
+			// to one connection, so a new one is never holding one.
+			return { ...state, nickname: payload.value.acceptedNickname, queued: false };
 
 		case 'roomState': {
 			const value = payload.value;
@@ -394,7 +395,10 @@ export function reduce(state, msg) {
 		}
 
 		case 'quickMatchStatus':
-			return { ...state, queued: payload.value.queued };
+			// Queued means seated nowhere: a pairing that fell through hands back a
+			// player who may already have been shown a room.
+			if (payload.value.queued) return { ...withoutRoom(state), queued: true };
+			return { ...state, queued: false };
 
 		case 'pong':
 			// Handled by the transport, which owns the clock offset.

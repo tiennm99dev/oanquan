@@ -103,10 +103,10 @@ func (r *room) handleGraceExpiry() {
 // be shown a board the server does not believe in.
 func (r *room) handleResume(m resumeInput) {
 	s := r.seatOf(m.player)
-	// The token is single-use, but two connections presenting it at once can both
-	// find it registered before either resume lands. Only the first may take the
-	// seat: the second would displace it and leave that connection attached to a
-	// seat that is no longer its own.
+	// Two connections presenting one token at once can both find it registered
+	// before either resume lands. Only the first may take the seat: the second
+	// names a connection that no longer holds it, and displacing the first would
+	// leave that connection attached to a seat that is no longer its own.
 	//
 	// A seat in its grace window is resumable only by the connection that dropped
 	// out of it. Seat ids are reused, so a seat vacated while its player was away
@@ -117,16 +117,16 @@ func (r *room) handleResume(m resumeInput) {
 		return
 	}
 
-	// Accepted. Only now is the old connection finished: its token is spent and its
-	// socket is either gone or about to be, and leaving it registered would let a
-	// third connection claim the same seat.
+	// Accepted. Only now is the old connection finished: its socket is either gone
+	// or about to be, and it no longer answers to any token, or a third connection
+	// could claim the same seat through it.
 	metrics.resumesSucceeded.Add(1)
 	m.sess.attach(r, m.player)
 	// Every other way into a seat leaves the quick-match queue (takeSeat); a resume
 	// must too, or a seated player could be paired out of a game.
 	r.hub.cancelQuickMatch(m.sess)
 	if m.prior != nil {
-		r.hub.unregister(m.prior.resumeToken)
+		r.hub.handOverToken(m.token, m.prior, m.sess, r.graceFor)
 		m.prior.close()
 	}
 	s.sess = m.sess
@@ -145,7 +145,7 @@ func (r *room) handleResume(m resumeInput) {
 		// The new connection can die between the client's Hello landing and this
 		// resume being drained off the room's queue, the same race handleCreate and
 		// handleJoin guard against. Reopening the window it just closed leaves the
-		// seat exactly as reachable as it was before this resume was ever attempted.
+		// seat reachable through the token the client still holds.
 		r.holdSeat(s)
 		return
 	}

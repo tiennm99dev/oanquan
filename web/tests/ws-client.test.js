@@ -183,7 +183,7 @@ describe('handshake', () => {
 		expect(first.payload.value.resumeToken).toBe('');
 	});
 
-	it('replays the resume token from the previous Welcome on the next connect', async () => {
+	it('replays the resume token of a seated session on the next connect', async () => {
 		const h = setup();
 		h.client.connect();
 		h.last().open();
@@ -195,6 +195,7 @@ describe('handshake', () => {
 				acceptedNickname: 'Minh'
 			})
 		);
+		h.last().deliver(serverMsg('roomState', { roomCode: 'ABCD', players: [] }));
 
 		h.last().drop();
 		h.timers.flush();
@@ -202,6 +203,47 @@ describe('handshake', () => {
 
 		const [hello] = await sentMessages(h.last());
 		expect(hello.payload.value.resumeToken).toBe('token-1');
+	});
+
+	it('stores nothing for a session that never held a seat', () => {
+		// A refused join is a greeted socket with no seat, and a reload after it has
+		// nothing to restore and no failed game to report.
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		h.last().deliver(welcome());
+		h.last().deliver(serverMsg('error', { code: 'room_not_found', message: '' }));
+
+		expect(hasStoredSession()).toBe(false);
+	});
+
+	it('keeps the old token until the resume is shown to have worked', async () => {
+		// The server keeps the presented token alive for a retry, and the new one
+		// is no use until a seat stands behind it. A connection lost right after
+		// the Welcome has to come back with the token it arrived with.
+		sessionStorage.setItem('oanquan.resumeToken', 'old-token');
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		h.last().deliver(welcome());
+
+		h.last().drop();
+		h.timers.flush();
+		h.last().open();
+
+		const [hello] = await sentMessages(h.last());
+		expect(hello.payload.value.resumeToken).toBe('old-token');
+	});
+
+	it('stores the new token once a game shows the resume worked', () => {
+		sessionStorage.setItem('oanquan.resumeToken', 'old-token');
+		const h = setup();
+		h.client.connect();
+		h.last().open();
+		h.last().deliver(welcome());
+		h.last().deliver(serverMsg('gameStarted', { players: [] }));
+
+		expect(sessionStorage.getItem('oanquan.resumeToken')).toBe('token-1');
 	});
 
 	it('forgets the token on request, so the next Hello starts a fresh session', async () => {
@@ -216,6 +258,7 @@ describe('handshake', () => {
 				acceptedNickname: 'Minh'
 			})
 		);
+		h.last().deliver(serverMsg('roomState', { roomCode: 'ABCD', players: [] }));
 		h.client.forgetSession();
 
 		h.last().drop();
