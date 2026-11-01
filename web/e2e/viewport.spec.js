@@ -1,11 +1,75 @@
 import { expect, test } from '@playwright/test';
-import { START_COUNTS, board, readCounts, seatOnTurn, squareOf, turnSeq, waitForTurnAfter } from './helpers.js';
+import {
+	START_COUNTS,
+	board,
+	createRoom,
+	forfeit,
+	joinRoom,
+	newPlayer,
+	readCounts,
+	readyAndStart,
+	seatOnTurn,
+	squareOf,
+	turnSeq,
+	waitForTurnAfter
+} from './helpers.js';
 
 /** A phone-sized screen, the narrowest the layout must hold. */
 const PHONE = { width: 360, height: 740 };
 
 /** The smallest touch target the layout promises, in CSS pixels. */
 const MIN_TOUCH_PX = 44;
+
+test.describe('the result table at phone width', () => {
+	const SMALL_PHONE = { width: 360, height: 640 };
+
+	for (const [label, ownerName, guestName] of [
+		['short names', 'An', 'Bình'],
+		['ordinary full names', 'Nguyễn Văn An', 'Trần Thị Bình'],
+		['names at the length limit', 'Nguyễn Thị Thuỳ Dươn', 'Trương Hoàng Minh An'],
+		['one long word', 'Nguyenvanbinhminhhai', 'Tranthibinhminhhaiya']
+	]) {
+		test(`holds together with ${label}`, async ({ browser }) => {
+			const owner = await newPlayer(browser, ownerName, { viewport: SMALL_PHONE });
+			const guest = await newPlayer(browser, guestName, { viewport: SMALL_PHONE });
+			try {
+				const code = await createRoom(owner.page);
+				await joinRoom(guest.page, code);
+				await readyAndStart(owner.page, guest.page);
+				await expect(board(guest.page)).toBeVisible();
+				await forfeit(owner.page);
+
+				const result = guest.page.getByTestId('result');
+				await expect(result).toBeVisible();
+
+				const size = await result.evaluate((panel) => {
+					const table = panel.querySelector('table');
+					const rowHeader = table.querySelector('tbody th');
+					const main = document.querySelector('main');
+					return {
+						panelHeight: panel.getBoundingClientRect().height,
+						tableScroll: table.scrollWidth,
+						panelInner: panel.clientWidth,
+						rowHeaderHeight: rowHeader.getBoundingClientRect().height,
+						rowHeaderWidth: rowHeader.getBoundingClientRect().width,
+						mainScroll: main.scrollWidth,
+						mainClient: main.clientWidth
+					};
+				});
+
+				expect(size.mainScroll, 'nothing scrolls the page sideways').toBeLessThanOrEqual(size.mainClient);
+				expect(size.tableScroll, 'the table fits its panel').toBeLessThanOrEqual(size.panelInner);
+				// One line, at any name length, wide enough to read as words.
+				expect(size.rowHeaderHeight, 'a row label stays on one line').toBeLessThan(40);
+				expect(size.rowHeaderWidth, 'a row label keeps its width').toBeGreaterThan(70);
+				expect(size.panelHeight, 'the verdict fits one screen').toBeLessThan(SMALL_PHONE.height);
+			} finally {
+				await owner.context.close();
+				await guest.context.close();
+			}
+		});
+	}
+});
 
 test.describe('phone-sized viewport', () => {
 	test.use({ viewport: PHONE });

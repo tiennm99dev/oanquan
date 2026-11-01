@@ -187,18 +187,21 @@
 		border-bottom: 1px solid var(--border);
 		font-weight: 400;
 		text-align: right;
-		overflow-wrap: anywhere;
 	}
 
+	/* A name wraps, at word boundaries first, and only a very long word breaks. */
 	thead th {
 		font-size: var(--text-2);
 		font-weight: 600;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		vertical-align: bottom;
 	}
 
+	/* The row labels keep their width, or long names squeeze them to a letter a line. */
 	tbody th {
 		color: var(--text-muted);
 		text-align: left;
+		white-space: nowrap;
 	}
 
 	.total th,
