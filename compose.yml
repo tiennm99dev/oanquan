@@ -3,12 +3,31 @@ services:
     build:
       context: .
     restart: unless-stopped
+    environment:
+      # Required. Without it every player shares the proxy's address, so one
+      # abusive client spends everybody's rate limit. List every proxy hop, see
+      # "The client's own address" in docs/deployment.md.
+      OANQUAN_TRUSTED_PROXIES: ${OANQUAN_TRUSTED_PROXIES:?set to the reverse proxy network CIDR}
+      OANQUAN_MAX_CONNECTIONS_PER_IP: ${OANQUAN_MAX_CONNECTIONS_PER_IP:-30}
+      # About 90 percent of mem_limit, so the runtime collects harder before the
+      # kernel kills the process.
+      GOMEMLIMIT: 450MiB
     # The image sets OANQUAN_ADDR and OANQUAN_WEB_DIR, and every other OANQUAN_*
-    # setting has a working default (see docs/deployment.md), so nothing is
-    # declared here.
+    # setting has a working default (see docs/deployment.md).
     #
     # No volumes: game state lives in memory only, so nothing on disk needs to
-    # survive a redeploy.
+    # survive a redeploy, and the root filesystem can be read-only.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Contains a connection flood or a burst of bot searches, so it cannot take
+    # the rest of the host with it. One connection is three goroutines, not
+    # threads, so this leaves plenty of room.
+    mem_limit: 512m
+    cpus: 2
+    pids_limit: 256
     #
     # No healthcheck block: the Dockerfile's HEALTHCHECK (the binary's own
     # -healthcheck flag, since the distroless image has no curl or wget) is

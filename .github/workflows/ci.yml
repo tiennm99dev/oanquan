@@ -158,7 +158,12 @@ jobs:
       - name: It serves a game
         run: |
           set -eu
-          docker run -d --name oanquan -p 8080:8080 oanquan:ci
+          # The same restrictions compose.yml runs it under, so the image is
+          # proved to work inside them.
+          docker run -d --name oanquan -p 8080:8080 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --memory 512m --cpus 2 --pids-limit 256 -e GOMEMLIMIT=450MiB \
+            oanquan:ci
           for _ in $(seq 1 30); do
             if curl -fsS http://localhost:8080/healthz >/dev/null 2>&1; then break; fi
             sleep 1
@@ -170,6 +175,11 @@ jobs:
           # A deep link is a client route, so the binary has to answer it with
           # the app shell rather than a 404.
           curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:8080/online | grep -qx 200
+          # The socket has to upgrade too, which is what a game needs from here.
+          curl -sS -o /dev/null --max-time 2 -w '%{http_code}\n' \
+            -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+            -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+            http://localhost:8080/ws | grep -qx 101
           docker rm -f oanquan
 
   publish:
