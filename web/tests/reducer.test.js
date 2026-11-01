@@ -181,8 +181,27 @@ describe('messages', () => {
 	it('puts a room in the lobby, and leaves a game where it is', () => {
 		const room = { roomCode: 'K7M2QP', maxPlayers: 2, minPlayers: 2, graceMs: 30_000, players: [] };
 		expect(reduce(initialState(), msg('roomState', room)).phase).toBe('lobby');
-		expect(reduce(started(), msg('roomState', room)).phase).toBe('playing');
+		expect(reduce(started(), msg('roomState', { ...room, gameInProgress: true })).phase).toBe(
+			'playing'
+		);
 		expect(reduce({ ...started(), phase: 'over' }, msg('roomState', room)).phase).toBe('over');
+	});
+
+	it('leaves a stale board for the lobby when the room says no game is running', () => {
+		const room = { roomCode: 'K7M2QP', maxPlayers: 2, minPlayers: 2, players: [] };
+		const state = reduce(started(), msg('roomState', { ...room, gameInProgress: false }));
+		expect(state.phase).toBe('lobby');
+		expect(state.board).toBeNull();
+		expect(state.roomCode).toBe('K7M2QP');
+	});
+
+	it('keeps playing out a finished game whose result is already queued', () => {
+		const room = { roomCode: 'K7M2QP', maxPlayers: 2, minPlayers: 2, players: [] };
+		const over = reduce(started(), msg('gameOver', { winner: Seat.A }));
+		const state = reduce(over, msg('roomState', { ...room, gameInProgress: false }));
+		expect(state.phase).toBe('playing');
+		expect(state.board).not.toBeNull();
+		expect(state.queue).toHaveLength(1);
 	});
 
 	it('refuses a malformed position at the boundary', () => {

@@ -2320,9 +2320,13 @@ type RoomState struct {
 	// How long a seat is held for a player who has dropped. The client counts
 	// down against it for anybody whose connected is false; the server still
 	// decides when the seat is actually forfeit.
-	GraceMs       uint32 `protobuf:"varint,6,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	GraceMs uint32 `protobuf:"varint,6,opt,name=grace_ms,json=graceMs,proto3" json:"grace_ms,omitempty"`
+	// Whether a game is being played in this room right now. It makes a resume
+	// self-describing: a client still showing a running game learns from this one
+	// frame that it has ended, whichever other frames it missed.
+	GameInProgress bool `protobuf:"varint,7,opt,name=game_in_progress,json=gameInProgress,proto3" json:"game_in_progress,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RoomState) Reset() {
@@ -2395,6 +2399,13 @@ func (x *RoomState) GetGraceMs() uint32 {
 		return x.GraceMs
 	}
 	return 0
+}
+
+func (x *RoomState) GetGameInProgress() bool {
+	if x != nil {
+		return x.GameInProgress
+	}
+	return false
 }
 
 // ChatMessage is one line as one recipient sees it. from_me is the only field
@@ -2890,7 +2901,7 @@ const file_oanquan_v1_game_proto_rawDesc = "" +
 	"\x05is_me\x18\x03 \x01(\bR\x04isMe\x12\x19\n" +
 	"\bis_owner\x18\x04 \x01(\bR\aisOwner\x12\x14\n" +
 	"\x05ready\x18\x05 \x01(\bR\x05ready\x12\x1c\n" +
-	"\tconnected\x18\x06 \x01(\bR\tconnected\"\xd4\x01\n" +
+	"\tconnected\x18\x06 \x01(\bR\tconnected\"\xfe\x01\n" +
 	"\tRoomState\x12\x1b\n" +
 	"\troom_code\x18\x01 \x01(\tR\broomCode\x12\x1b\n" +
 	"\tcan_start\x18\x02 \x01(\bR\bcanStart\x120\n" +
@@ -2899,7 +2910,8 @@ const file_oanquan_v1_game_proto_rawDesc = "" +
 	"maxPlayers\x12\x1f\n" +
 	"\vmin_players\x18\x05 \x01(\rR\n" +
 	"minPlayers\x12\x19\n" +
-	"\bgrace_ms\x18\x06 \x01(\rR\agraceMs\"\x91\x01\n" +
+	"\bgrace_ms\x18\x06 \x01(\rR\agraceMs\x12(\n" +
+	"\x10game_in_progress\x18\a \x01(\bR\x0egameInProgress\"\x91\x01\n" +
 	"\vChatMessage\x12\x17\n" +
 	"\afrom_me\x18\x01 \x01(\bR\x06fromMe\x12\x16\n" +
 	"\x06author\x18\x02 \x01(\tR\x06author\x12\x12\n" +

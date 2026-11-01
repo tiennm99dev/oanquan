@@ -148,31 +148,17 @@ func (r *room) handleResume(m resumeInput) {
 	// hung off the end of this function.
 	r.sendChatHistory(s)
 
-	// Resumed between games, or before the first one. The lobby state above is the
-	// whole answer; there is no position to replay.
+	// Resumed between games, or before the first one. The run loop's room state is
+	// the rest of the answer; there is no running position to replay. The last
+	// game's result goes first, so the state that follows finds the client already
+	// showing it.
 	if r.inLobby() {
-		// A game that ended while this seat was away is owed its result: the lobby
-		// alone would leave the player unaware of how it went. Queued rather than
-		// sent, to follow the RoomState the run loop broadcasts.
-		if s.missedResult != nil {
-			r.resumeReplays = append(r.resumeReplays, s)
+		for _, frame := range s.resultReplay {
+			s.sess.send(frame)
 		}
 		return
 	}
 	r.sendGameStarted(s)
-}
-
-// flushResumeReplays sends each resumed seat the result it missed, and forgets it,
-// so a result is replayed once. A seat whose connection has gone again since keeps
-// the result for the next resume.
-func (r *room) flushResumeReplays() {
-	for _, s := range r.resumeReplays {
-		if s.sess != nil && s.missedResult != nil {
-			s.sess.send(s.missedResult)
-			s.missedResult = nil
-		}
-	}
-	r.resumeReplays = r.resumeReplays[:0]
 }
 
 // detachAll releases every connection still bound to this room as it exits.

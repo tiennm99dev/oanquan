@@ -238,8 +238,16 @@ export function reduce(state, msg) {
 
 		case 'roomState': {
 			const value = payload.value;
+			// The room says no game is running, this client is still drawing one,
+			// and no result is on its way through the replay queue: the frames that
+			// ended it were lost with an old socket. What is on screen is stale.
+			const staleGame =
+				!value.gameInProgress &&
+				state.phase === 'playing' &&
+				!state.queue.some((entry) => entry.kind === 'over');
+			const base = staleGame ? withoutGame(state) : state;
 			return {
-				...state,
+				...base,
 				// A room existing is proof the wait is over, whether or not a
 				// quickMatchStatus already said so.
 				queued: false,
@@ -254,7 +262,7 @@ export function reduce(state, msg) {
 				roomPlayers: value.players.map(toSlot),
 				// The lobby is where a room sits when no game is on. `over` keeps
 				// its result panel, which the lobby appears beneath.
-				phase: state.phase === 'idle' ? 'lobby' : state.phase
+				phase: base.phase === 'idle' ? 'lobby' : base.phase
 			};
 		}
 

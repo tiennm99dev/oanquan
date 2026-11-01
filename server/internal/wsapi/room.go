@@ -105,10 +105,12 @@ type seat struct {
 	// that was vacated and refilled is a new *seat, so a token from the player
 	// who used to hold the id can never match it.
 	heldFor *session
-	// missedResult is the GameOver this seat was owed when the last game ended
-	// while nobody was connected to it. It is replayed once to the connection
-	// that resumes into the lobby, and dropped when the next game begins.
-	missedResult *pb.ServerMessage
+	// resultReplay is how the last game ended, rendered for this seat: the final
+	// position, then the GameOver. Every resume into the room after that game is
+	// sent it, whether or not this seat had a connection when it ended, because
+	// a frame queued to a socket says nothing about the player having read it. It
+	// is dropped when the next game begins.
+	resultReplay []*pb.ServerMessage
 }
 
 // room owns one game at a time.
@@ -196,12 +198,6 @@ type room struct {
 	// moveAccepted marks that the last input played a move. It is what keeps a
 	// solo room open, and a rejected move never sets it.
 	moveAccepted bool
-
-	// resumeReplays are seats whose resume has been accepted and that are owed
-	// their missed result. It waits here instead of being sent from the handler
-	// because the RoomState it must follow is broadcast by the run loop, after
-	// the handler returns.
-	resumeReplays []*seat
 }
 
 func newRoom(h *hub, code, mode string) *room {
@@ -448,9 +444,6 @@ func (r *room) run() {
 			r.lobbyChanged = false
 			if !r.solo() {
 				r.broadcastRoomState()
-				// After the state, so a resumed client is shown the lobby before
-				// the result of the game that ended in its absence.
-				r.flushResumeReplays()
 			}
 		}
 

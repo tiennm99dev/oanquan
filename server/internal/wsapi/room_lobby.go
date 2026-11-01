@@ -295,12 +295,13 @@ func (r *room) broadcastRoomState() {
 	for s := range r.connected() {
 		s.sess.send(&pb.ServerMessage{Payload: &pb.ServerMessage_RoomState{
 			RoomState: &pb.RoomState{
-				RoomCode:   r.code,
-				CanStart:   canStart,
-				Players:    r.playerSlots(s.id),
-				MaxPlayers: maxPlayers,
-				MinPlayers: minPlayers,
-				GraceMs:    uint32(r.graceFor.Milliseconds()),
+				RoomCode:       r.code,
+				CanStart:       canStart,
+				Players:        r.playerSlots(s.id),
+				MaxPlayers:     maxPlayers,
+				MinPlayers:     minPlayers,
+				GraceMs:        uint32(r.graceFor.Milliseconds()),
+				GameInProgress: !r.inLobby(),
 			},
 		}})
 	}

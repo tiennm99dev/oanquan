@@ -127,81 +127,161 @@ func TestOldTokenCannotTakeARefilledSeat(t *testing.T) {
 	}
 }
 
+// awaitResultReplay reads a resume's frames up to the replayed result and returns
+// it with the final position that came with it.
+func awaitResultReplay(t *testing.T, back *testClient) (*pb.GameStarted, *pb.GameOver) {
+	t.Helper()
+	var order []string
+	var final *pb.GameStarted
+	for {
+		m := back.recv()
+		order = append(order, payloadCase(m))
+		if s := m.GetGameStarted(); s != nil {
+			final = s
+		}
+		if over := m.GetGameOver(); over != nil {
+			if final == nil {
+				t.Fatalf("frames = %v: the result came with no position to show it on", order)
+			}
+			return final, over
+		}
+		if len(order) > 6 {
+			t.Fatalf("no game_over replayed after the resume: %v", order)
+		}
+	}
+}
+
 // TestResultOfAGameThatEndedWhileAwayIsDeliveredOnResume: the player comes back to
-// the lobby the game returned to, and is owed the result, after the room state.
+// the room the game returned to, and is owed the result, the board it ended on, and
+// a room state that says nothing is being played.
 func TestResultOfAGameThatEndedWhileAwayIsDeliveredOnResume(t *testing.T) {
 	_, url := newTestServer(t, Config{GraceFor: 10 * time.Second}, startFrom(oneMoveFromEnd()))
-
-	host := dial(t, url)
-	host.hello("Chủ phòng")
-	host.createRoom()
-	code := host.await("room_state").GetRoomState().GetRoomCode()
-
-	guest := dial(t, url)
-	guestWelcome := guest.hello("Khách")
-	guest.joinRoom(code)
-	host.await("room_state")
-	guest.await("room_state")
-	agreeAndStart(host, guest)
-	start := host.await("game_started").GetGameStarted()
-	guest.await("game_started")
+	host, guest, start, _ := pvpRoom(t, url)
+	guestToken := guest.welcome.GetResumeToken()
 
 	_ = guest.conn.Close(websocket.StatusAbnormalClosure, "")
 	host.await("room_state") // the guest is away
 
 	host.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
+	played := host.await("turn_played").GetTurnPlayed()
 	live := host.await("game_over").GetGameOver()
 
-	back := resumeAs(t, url, "Khách", guestWelcome.GetResumeToken())
-	var order []string
-	var over *pb.GameOver
-	for over == nil {
-		m := back.recv()
-		order = append(order, payloadCase(m))
-		over = m.GetGameOver()
-		if len(order) > 6 {
-			t.Fatalf("no game_over replayed after the resume: %v", order)
-		}
-	}
-	if order[len(order)-2] != "room_state" {
-		t.Errorf("frames = %v, want game_over right after room_state", order)
-	}
+	back := resumeAs(t, url, "Khách", guestToken)
+	final, over := awaitResultReplay(t, back)
 	if !proto.Equal(over, live) {
 		t.Errorf("replayed %v, the game ended %v", over, live)
 	}
+	if !proto.Equal(final.GetPosition(), played.GetPosition()) {
+		t.Errorf("replayed the board %v, the game ended on %v", final.GetPosition(), played.GetPosition())
+	}
+	if final.GetYourSeat() != pb.Seat_SEAT_B {
+		t.Errorf("replayed seat %v, want the guest's", final.GetYourSeat())
+	}
+	if back.await("room_state").GetRoomState().GetGameInProgress() {
+		t.Error("the room state after a finished game claims one is still running")
+	}
 
-	// Once only.
+	// Once per resume.
 	back.quietUntilPong("game_over")
 }
 
-// TestResumeReplaysNothingForAGameSeenLive: a player who was connected when the game
-// ended already has the result, so a later refresh in the lobby is answered with the
-// lobby alone.
-func TestResumeReplaysNothingForAGameSeenLive(t *testing.T) {
-	_, url := newTestServer(t, Config{}, startFrom(oneMoveFromEnd()))
+// TestResumeGetsTheResultOfAGameThatEndedWhileItsSocketLookedOpen: a socket that has
+// gone silent still counts as connected until the keepalive notices, so the result
+// is queued to a seat whose player never sees it. The resume has to carry it anyway.
+func TestResumeGetsTheResultOfAGameThatEndedWhileItsSocketLookedOpen(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 10 * time.Second}, startFrom(oneMoveFromEnd()))
+	host, guest, start, _ := pvpRoom(t, url)
 
-	host := dial(t, url)
-	welcome := host.hello("Chủ phòng")
-	host.createRoom()
-	code := host.await("room_state").GetRoomState().GetRoomCode()
-	guest := dial(t, url)
-	guest.hello("Khách")
-	guest.joinRoom(code)
+	// The guest's socket stays open and nothing reads it from here on.
+	host.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
+	live := host.await("game_over").GetGameOver()
 	host.await("room_state")
-	guest.await("room_state")
-	agreeAndStart(host, guest)
-	start := host.await("game_started").GetGameStarted()
-	guest.await("game_started")
+
+	back := resumeAs(t, url, "Khách", guest.welcome.GetResumeToken())
+	if _, over := awaitResultReplay(t, back); !proto.Equal(over, live) {
+		t.Errorf("replayed %v, the game ended %v", over, live)
+	}
+}
+
+// TestRefreshAfterAGameShowsItsResultAgain: nothing proves a client read the frame
+// that ended the game, and showing a result twice costs nothing, so every resume until
+// the next game gets it.
+func TestRefreshAfterAGameShowsItsResultAgain(t *testing.T) {
+	_, url := newTestServer(t, Config{}, startFrom(oneMoveFromEnd()))
+	host, guest, start, _ := pvpRoom(t, url)
 
 	host.play(3, pb.Direction_DIRECTION_CCW, start.GetTurnSeq())
-	host.await("game_over")
+	live := host.await("game_over").GetGameOver()
 	guest.await("game_over")
 	host.await("room_state")
 
 	_ = host.conn.Close(websocket.StatusAbnormalClosure, "")
-	back := resumeAs(t, url, "Chủ phòng", welcome.GetResumeToken())
-	back.await("room_state")
-	back.quietUntilPong("game_over")
+	back := resumeAs(t, url, "Chủ phòng", host.welcome.GetResumeToken())
+	if _, over := awaitResultReplay(t, back); !proto.Equal(over, live) {
+		t.Errorf("replayed %v, the game ended %v", over, live)
+	}
+}
+
+// TestResultReplayNamesAPlayerWhoForfeited: the leaver's seat is gone by the time the
+// player who stayed reloads, and the result still has to say who they beat.
+func TestResultReplayNamesAPlayerWhoForfeited(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 5 * time.Second})
+	host, guest, _, _ := pvpRoom(t, url)
+
+	host.leaveRoom()
+	guest.await("game_over")
+	guest.await("room_state")
+
+	_ = guest.conn.Close(websocket.StatusAbnormalClosure, "")
+	back := resumeAs(t, url, "Khách", guest.welcome.GetResumeToken())
+	final, over := awaitResultReplay(t, back)
+	if over.GetReason() != pb.GameEndReason_GAME_END_REASON_OPPONENT_LEFT {
+		t.Errorf("reason = %v, want OPPONENT_LEFT", over.GetReason())
+	}
+	if len(final.GetPlayers()) != 2 {
+		t.Errorf("the replay names %d players, want both: %v", len(final.GetPlayers()), final.GetPlayers())
+	}
+}
+
+// TestNextGameForgetsTheLastResult: a resume during the next game is that game's
+// business, and must not be shown how the last one ended.
+func TestNextGameForgetsTheLastResult(t *testing.T) {
+	r := handlerRoom(t, roomModePvP)
+	host, guest := offlineSession(t, 64), offlineSession(t, 64)
+
+	r.handleCreate(createInput{sess: host})
+	r.handleJoin(joinInput{sess: guest})
+	r.beginGame()
+	r.forfeit(rules.SeatB)
+	if r.seatOf("p1").resultReplay == nil || r.seatOf("p2").resultReplay == nil {
+		t.Fatal("a finished game left a seat with no result to replay")
+	}
+
+	r.beginGame()
+	if r.seatOf("p1").resultReplay != nil || r.seatOf("p2").resultReplay != nil {
+		t.Error("a new game kept the last game's result")
+	}
+}
+
+// TestRoomStateSaysWhetherAGameIsRunning: a client works out whether its board is
+// stale from this one field, so it has to be right in a lobby and during a game.
+func TestRoomStateSaysWhetherAGameIsRunning(t *testing.T) {
+	_, url := newTestServer(t, Config{GraceFor: 5 * time.Second})
+
+	host := dial(t, url)
+	host.hello("Chủ phòng")
+	host.createRoom()
+	if host.await("room_state").GetRoomState().GetGameInProgress() {
+		t.Error("an empty lobby claims a game is running")
+	}
+	_, guest, _, _ := pvpRoom(t, url)
+	token := guest.welcome.GetResumeToken()
+
+	_ = guest.conn.Close(websocket.StatusAbnormalClosure, "")
+	back := resumeAs(t, url, "Khách", token)
+	if !back.await("room_state").GetRoomState().GetGameInProgress() {
+		t.Error("a resume into a running game was told nothing is running")
+	}
 }
 
 // TestSoloResumeRestoresTheGame: a reload is the commonest thing that happens to a

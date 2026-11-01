@@ -91,7 +91,7 @@ func (r *room) beginGame() {
 	for _, s := range r.seats {
 		if s != nil {
 			s.ready = false
-			s.missedResult = nil
+			s.resultReplay = nil
 		}
 	}
 
@@ -109,6 +109,10 @@ func (r *room) beginGame() {
 // of a game and also the snapshot on resume: your_seat and is_me are
 // per-recipient, which is why this is built per seat rather than broadcast.
 func (r *room) sendGameStarted(s *seat) {
+	s.sess.send(r.gameStartedMsg(s))
+}
+
+func (r *room) gameStartedMsg(s *seat) *pb.ServerMessage {
 	yourSeat := pb.Seat_SEAT_UNSPECIFIED
 	if r.mode != roomModeLocal {
 		yourSeat = wire.SeatMsg(r.rulesSeat(s))
@@ -117,10 +121,10 @@ func (r *room) sendGameStarted(s *seat) {
 	if r.mode == roomModePvP {
 		turnLimit = r.turnLimit
 	}
-	s.sess.send(&pb.ServerMessage{Payload: &pb.ServerMessage_GameStarted{
+	return &pb.ServerMessage{Payload: &pb.ServerMessage_GameStarted{
 		GameStarted: wire.GameStarted(r.wireMode(), yourSeat, r.game.Position(), r.game.Legal(),
 			r.turnSeq, r.deadline, turnLimit, r.playerInfos(s)),
-	}})
+	}}
 }
 
 func (r *room) wireMode() pb.GameMode {
@@ -302,8 +306,11 @@ func (r *room) forfeit(loser rules.Seat) {
 	r.broadcastGameOver()
 }
 
-// broadcastGameOver reports the final count. A seat with nobody connected keeps it
-// for the connection that resumes into the lobby this game returns to.
+// broadcastGameOver reports the final count, and leaves every seat able to show it
+// again to the connection that resumes into the room next.
+//
+// The replay is rendered now, while both seats are still here: a forfeit vacates
+// the leaver's seat straight after this, and the result has to go on naming them.
 func (r *room) broadcastGameOver() {
 	metrics.gamesFinished.Add(r.mode, 1)
 	r.stopCountingLive()
@@ -315,12 +322,10 @@ func (r *room) broadcastGameOver() {
 		if s == nil || s.id == botPlayerID {
 			continue
 		}
-		if s.sess == nil {
-			s.missedResult = result
-			continue
+		s.resultReplay = []*pb.ServerMessage{r.gameStartedMsg(s), result}
+		if s.sess != nil {
+			s.sess.send(result)
 		}
-		s.missedResult = nil
-		s.sess.send(result)
 	}
 	// A finished game is a return to the lobby, and the run loop reports the state
 	// they are returning to.

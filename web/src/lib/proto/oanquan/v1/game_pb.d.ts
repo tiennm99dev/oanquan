@@ -972,6 +972,15 @@ export declare type RoomState = Message<"oanquan.v1.RoomState"> & {
    * @generated from field: uint32 grace_ms = 6;
    */
   graceMs: number;
+
+  /**
+   * Whether a game is being played in this room right now. It makes a resume
+   * self-describing: a client still showing a running game learns from this one
+   * frame that it has ended, whichever other frames it missed.
+   *
+   * @generated from field: bool game_in_progress = 7;
+   */
+  gameInProgress: boolean;
 };
 
 /**

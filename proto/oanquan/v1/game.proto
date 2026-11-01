@@ -395,6 +395,10 @@ message RoomState {
   // down against it for anybody whose connected is false; the server still
   // decides when the seat is actually forfeit.
   uint32 grace_ms = 6;
+  // Whether a game is being played in this room right now. It makes a resume
+  // self-describing: a client still showing a running game learns from this one
+  // frame that it has ended, whichever other frames it missed.
+  bool game_in_progress = 7;
 }
 
 // ChatMessage is one line as one recipient sees it. from_me is the only field

@@ -21,9 +21,11 @@ import (
 // and the helpers every topic file below drives a room through.
 
 type testClient struct {
-	t    *testing.T
-	conn *websocket.Conn
-	ctx  context.Context
+	// welcome is what hello was answered with.
+	welcome *pb.Welcome
+	t       *testing.T
+	conn    *websocket.Conn
+	ctx     context.Context
 }
 
 // newTestServer starts a server on a real socket. opts adjust the *Server before
@@ -277,7 +279,8 @@ func (c *testClient) hello(nickname string) *pb.Welcome {
 		ProtocolVersion: ProtocolVersion,
 		Nickname:        nickname,
 	}}})
-	return c.await("welcome").GetWelcome()
+	c.welcome = c.await("welcome").GetWelcome()
+	return c.welcome
 }
 
 func (c *testClient) play(square uint32, d pb.Direction, seq uint32) {

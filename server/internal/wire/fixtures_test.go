@@ -198,6 +198,8 @@ func serverVariants() map[string]*pb.ServerMessage {
 			MaxPlayers: 2,
 			MinPlayers: 2,
 			GraceMs:    30000,
+			// Set so the fixture proves the field crosses to the JS decoder.
+			GameInProgress: true,
 			Players: []*pb.PlayerSlot{
 				{PlayerId: "p1", Name: "Người chơi", IsMe: true, IsOwner: true, Connected: true},
 				{PlayerId: "p2", Name: "Khách mời", Ready: true},
