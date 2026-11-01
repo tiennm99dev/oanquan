@@ -122,6 +122,25 @@ func TestDrainRefusesQuickMatchAutoStart(t *testing.T) {
 	}
 }
 
+// TestDrainReleasesTheQuickMatchQueue: nobody queued can be paired from here on, so
+// they are told now rather than left searching until the shutdown.
+func TestDrainReleasesTheQuickMatchQueue(t *testing.T) {
+	api, url := newTestServer(t, Config{})
+	c := dial(t, url)
+	c.hello("Người chơi")
+	c.quickMatch()
+	c.await("quick_match_status")
+
+	api.StartDraining()
+
+	if got := c.await("error").GetError().GetCode(); got != string(codeServerRestarting) {
+		t.Errorf("error code = %q, want server_restarting", got)
+	}
+	if len(api.hub.waiting) != 0 {
+		t.Errorf("queue = %v, want it empty", api.hub.waiting)
+	}
+}
+
 // TestDrainLetsALiveGameFinish: draining must not cut a game that was already running
 // short, which is the very outcome it exists to avoid.
 func TestDrainLetsALiveGameFinish(t *testing.T) {

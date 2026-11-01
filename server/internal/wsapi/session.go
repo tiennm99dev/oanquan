@@ -50,9 +50,12 @@ const (
 	chatBurst      = 5
 
 	// joinsPerSecond and joinBurst bound how many rooms one address may join
-	// or attempt to join. The limiter exists to slow a brute-force walk of the
-	// room-code space (31 characters over 6 places, ~8.9e8 codes) to
-	// centuries even at this rate — it is not meant to ration ordinary play.
+	// or attempt to join. The limiter slows a walk of the room-code space (31
+	// characters over 6 places, about 8.9e8 codes) to years from one address, and
+	// to weeks for a first hit at dozens of waiting lobbies. An IPv6 attacker with
+	// many /64s divides that further. The worst outcome is a stranger in someone's
+	// lobby, since running games refuse joins and a stranger is shown no earlier
+	// chat, so this is not meant to do more than that, nor to ration ordinary play.
 	// A single NAT/CGNAT egress (a café, a school, a mobile carrier) can be
 	// many real players sharing one address, so the budget has to be generous
 	// enough for a whole one of those, not just one person.
@@ -72,9 +75,9 @@ const (
 	// Sized like the join budget, for the same reason: without a trusted proxy
 	// that unmasks the real client, every player shares one address, and a NAT
 	// or CGNAT egress is many real people at once. Thirty rooms up front and one
-	// every two seconds after is far above what any crowd creates by hand, yet
-	// it keeps one address from holding more than about a third of the default
-	// room ceiling for a whole idle window (0.5/s over ten minutes is 300).
+	// every two seconds after is far above what any crowd creates by hand. It
+	// bounds only the rate: a room can live for a long time, so the number one
+	// address holds at once is bounded by maxRoomsPerAddress.
 	addressRoomsPerSecond = 0.5
 	addressRoomBurst      = 30
 
@@ -86,11 +89,24 @@ const (
 	// every WebSocket stack answers pings on its own.
 	helloTimeout = 10 * time.Second
 
-	// framesPerSecond bounds every frame a connection sends, before it is
+	// seatlessIdleWindow is how long a greeted connection may sit with no room
+	// and no place in the quick-match queue. Answering pings is all such a
+	// connection does, so without this a client could hold connection slots for
+	// nothing, indefinitely. A player gets a new socket the moment they ask for a
+	// game, so this costs them nothing.
+	seatlessIdleWindow = 10 * time.Minute
+
+	// framesPerSecond bounds every message a connection sends, before it is
 	// routed. The per-action limiters above only meter the actions they know
 	// about; a Ping, or a ClientMessage with no payload set, matched none of
 	// them and cost the reader a decode at line rate. A client past this is
 	// not a player typing, so the connection is closed rather than throttled.
+	//
+	// It counts assembled messages, not wire frames: conn.Read returns only a
+	// finished message, so endless empty continuation frames never reach it and
+	// keep a reader busy at line rate. coder/websocket has no per-frame hook, so
+	// bounding that takes a byte rate limit at the proxy. The per-address
+	// connection cap limits how many readers one client can busy this way.
 	framesPerSecond = 20
 	frameBurst      = 40
 )
@@ -363,6 +379,11 @@ func (s *session) run() {
 		status, reason = websocket.StatusPolicyViolation, "protocol error"
 	}
 	_ = s.conn.Close(status, reason)
+
+	// A session outlives its socket for as long as a seat is held for it. Nothing
+	// reads the connection after the goroutines above, and it is by far the
+	// largest thing a session holds.
+	s.conn = nil
 }
 
 // readLoop is the only reader of the socket.
@@ -447,16 +468,31 @@ func (s *session) drain() {
 	}
 }
 
-// keepalive is what actually detects a dead peer, since reads have no deadline.
+// keepalive is what actually detects a dead peer, since reads have no deadline,
+// and it closes a live peer that has held a socket with no game for too long.
 func (s *session) keepalive() {
 	ticker := time.NewTicker(pingEvery)
 	defer ticker.Stop()
+
+	seatless := time.NewTicker(s.hub.seatlessIdleFor / 4)
+	defer seatless.Stop()
+	lastPlace := time.Now()
 
 	misses := 0
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
+		case now := <-seatless.C:
+			if r, _ := s.currentRoom(); r != nil || s.hub.isQueued(s) {
+				lastPlace = now
+				continue
+			}
+			if now.Sub(lastPlace) >= s.hub.seatlessIdleFor {
+				s.send(errorMsg(codeSessionIdle))
+				s.close()
+				return
+			}
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(s.ctx, pingTimeout)
 			err := s.conn.Ping(ctx)

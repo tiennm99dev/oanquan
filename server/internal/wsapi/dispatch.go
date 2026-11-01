@@ -99,9 +99,12 @@ func (s *session) dispatch(msg *pb.ClientMessage) error {
 			return nil
 		}
 		if err := s.hub.quickMatch(s); err != nil {
-			if errors.Is(err, errAlreadyQueued) {
+			switch {
+			case errors.Is(err, errAlreadyQueued):
 				s.send(errorMsg(codeAlreadyQueued))
-			} else {
+			case errors.Is(err, errAlreadySeated):
+				s.send(errorMsg(codeAlreadyInARoom))
+			default:
 				s.send(roomCreateError(s.id, err))
 			}
 		}
@@ -213,6 +216,9 @@ func (s *session) refuseMidGame() bool {
 func roomCreateError(sessionID string, err error) *pb.ServerMessage {
 	if errors.Is(err, errServerFull) {
 		return errorMsg(codeServerFull)
+	}
+	if errors.Is(err, errAddressFull) {
+		return errorMsg(codeTooManyRooms)
 	}
 	if errors.Is(err, errDraining) {
 		// The same key Shutdown sends to everyone already seated: a room refused

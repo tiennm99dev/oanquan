@@ -118,7 +118,10 @@ type seat struct {
 // Every field below is touched only by the room goroutine after start. The
 // exceptions are inputs and ctx, which exist precisely to be used from outside.
 type room struct {
-	code   string
+	code string
+	// addr is the client address that opened the room, which owns it until it is
+	// evicted. Fixed before the goroutine starts.
+	addr   string
 	inputs chan any
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -285,7 +288,7 @@ func (r *room) run() {
 	// Registered first, so it runs last: after cancel, when nothing new can be
 	// accepted, it answers whatever was still queued behind the final input.
 	defer r.refusePending()
-	defer r.hub.evict(r.code)
+	defer r.hub.evict(r)
 	defer metrics.roomsLive.Add(r.mode, -1)
 	// Catches a room cancelled with a game still running, which never reaches
 	// broadcastGameOver's own call.

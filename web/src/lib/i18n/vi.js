@@ -370,6 +370,7 @@ export const errorMessages = {
 	room_start_failed: 'Không thể mở phòng. Hãy thử lại.',
 	server_full: 'Máy chủ đang quá tải. Hãy thử lại sau ít phút.',
 	server_restarting: 'Máy chủ đang khởi động lại. Hãy thử lại sau giây lát.',
+	session_idle: 'Đã ngắt kết nối vì để lâu không chơi. Chọn lại để tiếp tục.',
 	session_not_resumable: 'Không khôi phục được ván đấu trước.',
 	too_fast: 'Thao tác quá nhanh. Đợi một chút rồi thử lại.',
 	too_many_attempts: 'Bạn thử vào phòng quá nhiều lần. Hãy đợi một lát.',

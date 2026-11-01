@@ -2,6 +2,7 @@ package wsapi
 
 import (
 	"context"
+	"errors"
 	"expvar"
 	"math/rand/v2"
 	"net/http"
@@ -182,8 +183,10 @@ func awaitClosed(t *testing.T, c <-chan struct{}, what string) {
 	}
 }
 
-func TestSearchSlotsMatchTheCPUs(t *testing.T) {
-	if got, want := cap(handlerHub(t).searchSlots), runtime.GOMAXPROCS(0); got != want {
+// TestSearchSlotsLeaveACoreForSockets: every slot being full must not starve the rooms
+// that only need to answer a socket.
+func TestSearchSlotsLeaveACoreForSockets(t *testing.T) {
+	if got, want := cap(handlerHub(t).searchSlots), max(1, runtime.GOMAXPROCS(0)-1); got != want {
 		t.Errorf("%d search slots, want %d", got, want)
 	}
 }
@@ -552,21 +555,104 @@ func TestBusyRoomIsNotReportedAsGone(t *testing.T) {
 	}
 }
 
-// TestQuickMatchAutoStartDoesNotOutliveItsPairing: the pairing's joiner died before it
-// was seated. The room must not start a game for whoever fills the second seat
-// afterwards, because nobody readied for it.
-func TestQuickMatchAutoStartDoesNotOutliveItsPairing(t *testing.T) {
+// TestPairingWhoseJoinerIsGoneRequeuesTheWaiter: the pairing's joiner died before it
+// was seated. Nobody else can ever find this room, so the waiter goes back in line.
+func TestPairingWhoseJoinerIsGoneRequeuesTheWaiter(t *testing.T) {
 	r := handlerRoom(t, roomModePvP)
-	waiter, partner, friend := offlineSession(t, 64), offlineSession(t, 64), offlineSession(t, 64)
+	waiter, partner := offlineSession(t, 64), offlineSession(t, 64)
 
 	r.handleCreate(createInput{sess: waiter, autoStart: true})
 	partner.cancel() // gone between the pairing and the seating
 	r.handleJoin(joinInput{sess: partner})
-	r.vacate(r.seatOf("p2"))
 
-	r.handleJoin(joinInput{sess: friend})
+	assertBackInTheQueue(t, r, waiter)
+}
+
+// TestPairingWhoseWaiterIsGoneRequeuesTheJoiner: the waiter's connection ended after
+// it was paired and before it was seated, and the other player has already been told
+// the wait is over.
+func TestPairingWhoseWaiterIsGoneRequeuesTheJoiner(t *testing.T) {
+	r := handlerRoom(t, roomModePvP)
+	waiter, joiner := offlineSession(t, 64), offlineSession(t, 64)
+
+	waiter.cancel()
+	r.handleCreate(createInput{sess: waiter, autoStart: true})
+	r.handleJoin(joinInput{sess: joiner})
+
+	assertBackInTheQueue(t, r, joiner)
+}
+
+// assertBackInTheQueue checks a failed pairing closed its room and left survivor
+// waiting at the head of the queue, knowing it is, and seated nowhere.
+func assertBackInTheQueue(t *testing.T, r *room, survivor *session) {
+	t.Helper()
+	if r.ctx.Err() == nil {
+		t.Error("the failed pairing's room is still open")
+	}
 	if r.game != nil {
-		t.Error("a game started for a joiner nobody had readied with")
+		t.Error("a game started for a pairing that fell through")
+	}
+	if len(r.hub.waiting) != 1 || r.hub.waiting[0] != survivor {
+		t.Errorf("queue = %v, want the survivor alone", r.hub.waiting)
+	}
+	if room, _ := survivor.currentRoom(); room != nil {
+		t.Error("the survivor is still attached to the closed room")
+	}
+	frames := queued(t, survivor)
+	if len(frames) == 0 || !frames[len(frames)-1].GetQuickMatchStatus().GetQueued() {
+		t.Errorf("the survivor was not told it is queued: %v", frames)
+	}
+}
+
+// TestQuickMatchRefusesASeatedSession: the check dispatch makes runs outside the
+// queue's lock, so the queue has to make it again. A seated session left in line
+// would be paired out of its own game by the next stranger.
+func TestQuickMatchRefusesASeatedSession(t *testing.T) {
+	r := handlerRoom(t, roomModePvP)
+	seated := offlineSession(t, 64)
+	r.handleCreate(createInput{sess: seated})
+
+	if err := r.hub.quickMatch(seated); !errors.Is(err, errAlreadySeated) {
+		t.Errorf("err = %v, want errAlreadySeated", err)
+	}
+	if len(r.hub.waiting) != 0 {
+		t.Error("a seated session was queued")
+	}
+}
+
+// TestQuickMatchSkipsAQueuedSessionThatHasTakenASeat: pairing it would send its real
+// game a disconnect.
+func TestQuickMatchSkipsAQueuedSessionThatHasTakenASeat(t *testing.T) {
+	r := handlerRoom(t, roomModePvP)
+	seated, stranger := offlineSession(t, 64), offlineSession(t, 64)
+	r.handleCreate(createInput{sess: seated})
+	r.hub.waiting = []*session{seated}
+
+	if err := r.hub.quickMatch(stranger); err != nil {
+		t.Fatalf("quickMatch: %v", err)
+	}
+	if len(r.hub.waiting) != 1 || r.hub.waiting[0] != stranger {
+		t.Errorf("queue = %v, want the stranger alone", r.hub.waiting)
+	}
+	if room, _ := seated.currentRoom(); room != r {
+		t.Error("the seated session was pulled out of its room")
+	}
+}
+
+// TestPairingRefusedForTheAskersAddressKeepsTheWaiterQueued: the room budget that ran
+// out is not the waiter's.
+func TestPairingRefusedForTheAskersAddressKeepsTheWaiterQueued(t *testing.T) {
+	h := handlerHub(t)
+	waiter, asker := offlineSession(t, 64), offlineSession(t, 64)
+	asker.remoteIP = "198.51.100.7"
+	h.roomsByAddr[asker.remoteIP] = maxRoomsPerAddress
+	h.waiting = []*session{waiter}
+
+	if err := h.quickMatch(asker); !errors.Is(err, errAddressFull) {
+		t.Fatalf("err = %v, want errAddressFull", err)
+	}
+	if len(h.waiting) != 1 || h.waiting[0] != waiter {
+		t.Errorf("queue = %v, want the waiter back at its head", h.waiting)
 	}
 }
 
@@ -801,16 +887,13 @@ func TestSeatingATornDownConnectionOpensItsWindow(t *testing.T) {
 	})
 	t.Run("join", func(t *testing.T) {
 		r, live, dead := seatedThenDead()
-		r.handleCreate(createInput{sess: live, autoStart: true})
+		r.handleCreate(createInput{sess: live})
 		r.handleJoin(joinInput{sess: dead})
 		if s := r.seats[1]; s == nil || s.sess != nil {
 			t.Errorf("seat = %+v, want held in its window", s)
 		}
 		if r.allConnected() {
 			t.Error("allConnected must not report true with a ghost seat behind it")
-		}
-		if r.game != nil {
-			t.Error("a quick match auto-started against a connection that had torn down")
 		}
 	})
 	t.Run("resume", func(t *testing.T) {

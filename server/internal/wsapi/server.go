@@ -55,10 +55,9 @@ type Config struct {
 	MaxRooms       int
 	MaxConnections int
 	// MaxConnectionsPerIP caps how many open sockets one address may hold at
-	// once. Zero — the default — turns it off: an address is only ever one
-	// player behind a trusted proxy that unmasks the real client (see
-	// TrustedProxies and clientIP); everywhere else it can be a whole NAT
-	// egress, and capping it would cap that egress at one player.
+	// once. Zero means defaultMaxConnectionsPerIP when TrustedProxies is set, and
+	// off otherwise: behind a proxy nobody trusts, every player has the proxy's
+	// address, and any cap would refuse all but the first few of them.
 	MaxConnectionsPerIP int
 	// Version is what GET /version answers and what the startup log line
 	// carries. Empty falls back to defaultVersion, which is what a plain
@@ -74,6 +73,20 @@ const defaultVersion = "dev"
 // one is three goroutines and an outbox; the number is generous for one
 // binary and small next to what the host can hold.
 const defaultMaxConnections = 2000
+
+// defaultMaxConnectionsPerIP bounds one client address once the server can tell
+// clients apart. One player holds one socket, so this is room for a café or a
+// carrier's CGNAT egress full of players, and still leaves one script with a
+// small share of defaultMaxConnections.
+const defaultMaxConnectionsPerIP = 30
+
+// handshakesPerSecond and handshakeBurst bound how fast one address may open
+// sockets, whatever it does with them. It is charged before the upgrade, so
+// churn costs a refused request and not a session.
+const (
+	handshakesPerSecond = 10
+	handshakeBurst      = 60
+)
 
 // Server wires the hub to an HTTP mux.
 type Server struct {
@@ -94,6 +107,12 @@ type Server struct {
 	maxConnsPerIP int64
 	connsByIPMu   sync.Mutex
 	connsByIP     map[string]int
+
+	handshakes *keyedLimiter
+
+	// warnUntrusted says once that a request came through a proxy this server has
+	// not been told to believe, so every client behind it shares one address.
+	warnUntrusted sync.Once
 }
 
 // NewServer builds the handler tree.
@@ -115,9 +134,13 @@ func NewServer(ctx context.Context, cfg Config) *Server {
 		maxConns:      int64(cfg.MaxConnections),
 		maxConnsPerIP: int64(cfg.MaxConnectionsPerIP),
 		connsByIP:     map[string]int{},
+		handshakes:    newKeyedLimiter(handshakesPerSecond, handshakeBurst, limiterIdleFor),
 	}
 	if s.maxConns <= 0 {
 		s.maxConns = defaultMaxConnections
+	}
+	if s.maxConnsPerIP <= 0 && len(s.proxies) > 0 {
+		s.maxConnsPerIP = defaultMaxConnectionsPerIP
 	}
 
 	s.mux.HandleFunc("GET /ws", s.handleWS)
@@ -181,8 +204,14 @@ func (s *Server) RoomCount() int { return s.hub.roomCount() }
 func (s *Server) LiveGameCount() int64 { return s.hub.liveGameCount() }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+
 	// Refused before the upgrade, so a client that is over the line is told
 	// so in HTTP terms it can read, and never costs a socket.
+	if !s.handshakes.allow(ip, time.Now()) {
+		http.Error(w, "too many connections, slow down", http.StatusTooManyRequests)
+		return
+	}
 	if s.conns.Add(1) > s.maxConns {
 		s.conns.Add(-1)
 		http.Error(w, "server full", http.StatusServiceUnavailable)
@@ -190,7 +219,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.conns.Add(-1)
 
-	ip := s.clientIP(r)
 	if s.maxConnsPerIP > 0 {
 		if !s.reserveIP(ip) {
 			http.Error(w, "too many connections from this address", http.StatusServiceUnavailable)
@@ -317,7 +345,14 @@ func limiterKey(host string) string {
 // forged all sit to the left of the one the proxy appended.
 func (s *Server) clientAddr(r *http.Request) string {
 	peer := remoteHost(r.RemoteAddr)
-	if len(s.proxies) == 0 || !s.trusted(peer) {
+	if !s.trusted(peer) {
+		if r.Header.Get("X-Forwarded-For") != "" {
+			s.warnUntrusted.Do(func() {
+				slog.Warn("a request carries X-Forwarded-For from a peer that is not a trusted proxy, "+
+					"so every client behind it shares one rate limit; set OANQUAN_TRUSTED_PROXIES",
+					"peer", peer)
+			})
+		}
 		return peer
 	}
 
@@ -355,11 +390,9 @@ func (s *Server) trusted(host string) bool {
 	return false
 }
 
-// reserveIP claims one of an address's connection slots, refusing once
-// MaxConnectionsPerIP of them are already open. Only called when the cap is
-// on; off is the default for exactly the reason clientIP's own comment gives —
-// without a trusted proxy unmasking the real client, one address can be an
-// entire NAT egress, and this would cap it at a single player.
+// reserveIP claims one of an address's connection slots, refusing once the cap
+// is reached. Only called when the cap is on: see MaxConnectionsPerIP for when
+// that is.
 func (s *Server) reserveIP(ip string) bool {
 	s.connsByIPMu.Lock()
 	defer s.connsByIPMu.Unlock()
@@ -427,6 +460,7 @@ func (s *Server) sweepLimiters(ctx context.Context) {
 		case now := <-ticker.C:
 			s.hub.joinLimiter.sweep(now)
 			s.hub.roomLimiter.sweep(now)
+			s.handshakes.sweep(now)
 		}
 	}
 }

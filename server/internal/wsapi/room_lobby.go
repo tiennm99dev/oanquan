@@ -36,11 +36,15 @@ func (r *room) handleCreate(m createInput) {
 // there.
 func (r *room) handleJoin(m joinInput) {
 	// The first join a quick-matched room handles is the pairing itself, so it
-	// consumes the flag whatever comes of it. One left armed after a pairing that
-	// never started (the partner gone before seating) would start a game nobody
-	// readied for the next time a second seat filled.
+	// consumes the flag whatever comes of it.
 	autoStart := r.autoStart
 	r.autoStart = false
+	// One of the pair has already gone. Nobody could ever find this room, so the
+	// one still here goes back to waiting rather than sitting in it alone.
+	if autoStart && (m.sess.ctx.Err() != nil || !r.allConnected()) {
+		r.abandonPairing(m.sess)
+		return
+	}
 
 	// A solo room has one person in it whatever its seats look like. A same-device
 	// room's second seat is empty, and it is not for anybody.
@@ -95,6 +99,23 @@ func (r *room) handleJoin(m joinInput) {
 		r.broadcastRoomState()
 		r.beginGame()
 	}
+}
+
+// abandonPairing closes a quick-match room whose pair did not both make it and
+// returns whichever of them is still connected to the queue.
+func (r *room) abandonPairing(joiner *session) {
+	var survivors []*session
+	for s := range r.connected() {
+		s.sess.release(r)
+		survivors = append(survivors, s.sess)
+	}
+	survivors = append(survivors, joiner)
+	for _, sess := range survivors {
+		if sess.ctx.Err() == nil {
+			r.hub.requeue(sess)
+		}
+	}
+	r.cancel()
 }
 
 // handleLobby applies one lobby action.

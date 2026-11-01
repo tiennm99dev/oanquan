@@ -6,6 +6,7 @@ import (
 	"errors"
 	mathrand "math/rand/v2"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,9 @@ var (
 	errRoomNotFound = errors.New("wsapi: no such room")
 	errNoRoomCode   = errors.New("wsapi: could not allocate a room code")
 	errServerFull   = errors.New("wsapi: room limit reached")
+	// errAddressFull is the same refusal for one client address, which is theirs
+	// to fix by finishing a game rather than something to wait out.
+	errAddressFull = errors.New("wsapi: room limit reached for this address")
 	// errDraining is returned instead of errServerFull once the process has
 	// started shutting down, so the creator is told to come back rather than
 	// to wait — a full room fills back up, a draining one never will.
@@ -37,7 +41,15 @@ var (
 	// errAlreadyQueued answers a second QuickMatch from a session already
 	// waiting in the pairing queue.
 	errAlreadyQueued = errors.New("wsapi: already queued for quick match")
+	// errAlreadySeated answers a QuickMatch from a session that holds a seat.
+	errAlreadySeated = errors.New("wsapi: already seated")
 )
+
+// maxRoomsPerAddress bounds how many live rooms were opened from one client address,
+// however long they live. A solo room can be kept open indefinitely with one move per
+// idle window, so a rate limit alone would let one address fill the room ceiling
+// given enough time.
+const maxRoomsPerAddress = 100
 
 // defaultMaxRooms bounds live rooms across the whole process when nothing else
 // is configured. Each room is a goroutine, a game and a registry entry held for
@@ -56,6 +68,9 @@ type hub struct {
 	cfg Config
 
 	maxRooms int
+
+	// seatlessIdleFor is seatlessIdleWindow, as a field so a test can shorten it.
+	seatlessIdleFor time.Duration
 
 	// searchSlots bounds how many bot searches run at once, across every room.
 	// The hardest bot can fill a core for a while, so without this a burst of bot
@@ -76,6 +91,9 @@ type hub struct {
 	mu       sync.Mutex
 	rooms    map[string]*room
 	sessions map[string]*session // by resume token
+
+	// roomsByAddr counts live rooms by the client address that opened them.
+	roomsByAddr map[string]int
 
 	// waiting is the FIFO of sessions queued for a quick match. No key and no
 	// skill: the pool this server serves is small enough that "the next
@@ -114,14 +132,18 @@ func newHub(ctx context.Context, cfg Config) *hub {
 		maxRooms = defaultMaxRooms
 	}
 	return &hub{
-		ctx:         ctx,
-		cfg:         cfg,
-		maxRooms:    maxRooms,
-		searchSlots: make(chan struct{}, runtime.GOMAXPROCS(0)),
+		ctx:             ctx,
+		cfg:             cfg,
+		maxRooms:        maxRooms,
+		seatlessIdleFor: seatlessIdleWindow,
+		// One fewer than the cores, so that sockets keep being answered with
+		// every search slot full.
+		searchSlots: make(chan struct{}, max(1, runtime.GOMAXPROCS(0)-1)),
 		newStrategy: bot.New,
 		newGame:     rules.NewGame,
 		rooms:       map[string]*room{},
 		sessions:    map[string]*session{},
+		roomsByAddr: map[string]int{},
 		joinLimiter: newKeyedLimiter(joinsPerSecond, joinBurst, limiterIdleFor),
 		roomLimiter: newKeyedLimiter(addressRoomsPerSecond, addressRoomBurst, limiterIdleFor),
 	}
@@ -207,7 +229,7 @@ func (h *hub) resumable(token string) (*session, bool) {
 // by reading run(), rather than by reasoning about which writes happened to
 // precede a `go` statement.
 func (h *hub) startBotRoom(s *session, difficulty bot.Difficulty) error {
-	r, err := h.newRegisteredRoom(roomModeBot)
+	r, err := h.newRegisteredRoom(roomModeBot, s.remoteIP)
 	if err != nil {
 		return err
 	}
@@ -218,7 +240,7 @@ func (h *hub) startBotRoom(s *session, difficulty bot.Difficulty) error {
 // startLocalRoom creates a same-device room already in play, with one connection
 // acting for both sides.
 func (h *hub) startLocalRoom(s *session) error {
-	r, err := h.newRegisteredRoom(roomModeLocal)
+	r, err := h.newRegisteredRoom(roomModeLocal, s.remoteIP)
 	if err != nil {
 		return err
 	}
@@ -230,7 +252,7 @@ func (h *hub) startLocalRoom(s *session) error {
 // creator is seated, so a client can never receive the code before the seat
 // behind it exists.
 func (h *hub) createRoom(s *session) error {
-	r, err := h.newRegisteredRoom(roomModePvP)
+	r, err := h.newRegisteredRoom(roomModePvP, s.remoteIP)
 	if err != nil {
 		return err
 	}
@@ -261,15 +283,24 @@ func (h *hub) quickMatch(s *session) error {
 			return errAlreadyQueued
 		}
 	}
+	// Rechecked here because dispatch reads it unlocked. A room seats a session and
+	// then dequeues it, so a seat taken after this line is followed by a dequeue
+	// that finds the entry added below. The lock order is h.mu then s.mu, and
+	// attach lets go of s.mu before taking h.mu.
+	if r, _ := s.currentRoom(); r != nil {
+		h.mu.Unlock()
+		return errAlreadySeated
+	}
 	// A waiter whose connection ended is skipped, not paired. Its teardown
 	// dequeues it, but that runs after the socket has gone, and in that
 	// window the queue still names a session nobody is behind; seating it
-	// would start a game against an empty chair.
+	// would start a game against an empty chair. One that has taken a seat
+	// meanwhile is skipped too: pairing it would pull it out of that room.
 	var waiter *session
 	for waiter == nil && len(h.waiting) > 0 {
 		candidate := h.waiting[0]
 		h.waiting = h.waiting[1:]
-		if candidate.ctx.Err() == nil {
+		if r, _ := candidate.currentRoom(); candidate.ctx.Err() == nil && r == nil {
 			waiter = candidate
 		}
 	}
@@ -282,8 +313,13 @@ func (h *hub) quickMatch(s *session) error {
 	}
 	h.mu.Unlock()
 
-	r, err := h.newRegisteredRoom(roomModePvP)
+	r, err := h.newRegisteredRoom(roomModePvP, s.remoteIP)
 	if err != nil {
+		// The asker's address is out of rooms, which is no fault of the waiter's.
+		if errors.Is(err, errAddressFull) {
+			h.requeue(waiter)
+			return err
+		}
 		// The waiter has no dispatch call site of its own to answer this
 		// through, being the caller of an earlier message; s is told by
 		// session.dispatch's own roomCreateError path instead.
@@ -300,6 +336,27 @@ func (h *hub) quickMatch(s *session) error {
 	r.send(createInput{sess: waiter, autoStart: true})
 	r.send(joinInput{sess: s})
 	return nil
+}
+
+// requeue puts a session whose pairing fell through back at the head of the queue,
+// the place it would have held if the partner had never asked, and tells it so.
+func (h *hub) requeue(s *session) {
+	h.mu.Lock()
+	if h.draining.Load() {
+		h.mu.Unlock()
+		s.send(errorMsg(codeServerRestarting))
+		return
+	}
+	h.waiting = append([]*session{s}, h.waiting...)
+	h.mu.Unlock()
+	s.send(quickMatchStatusMsg(true))
+}
+
+// isQueued reports whether s is waiting in the pairing queue.
+func (h *hub) isQueued(s *session) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.waiting, s)
 }
 
 // cancelQuickMatch drops s from the pairing queue if it is there. Idempotent:
@@ -343,7 +400,7 @@ func (h *hub) joinRoom(code string, s *session) error {
 // The ceiling, the code draw and the registration share one critical
 // section, so two creators racing for the last slot cannot both get it and
 // two that happen to draw the same code cannot both be handed it.
-func (h *hub) newRegisteredRoom(mode string) (*room, error) {
+func (h *hub) newRegisteredRoom(mode, addr string) (*room, error) {
 	if h.draining.Load() {
 		return nil, errDraining
 	}
@@ -354,12 +411,17 @@ func (h *hub) newRegisteredRoom(mode string) (*room, error) {
 	if len(h.rooms) >= h.maxRooms {
 		return nil, errServerFull
 	}
+	if h.roomsByAddr[addr] >= maxRoomsPerAddress {
+		return nil, errAddressFull
+	}
 	code, err := h.unusedCodeLocked()
 	if err != nil {
 		return nil, err
 	}
 	r := newRoom(h, code, mode)
+	r.addr = addr
 	h.rooms[code] = r
+	h.roomsByAddr[addr]++
 
 	metrics.roomsTotal.Add(mode, 1)
 	metrics.roomsLive.Add(mode, 1)
@@ -376,10 +438,21 @@ func (h *hub) roomCount() int {
 	return len(h.rooms)
 }
 
-// startDraining stops the hub from seating any new room. Existing rooms are
+// startDraining stops the hub from seating any new room, and releases everybody
+// waiting for a quick match, who can no longer be paired. Existing rooms are
 // untouched here — telling them to stop is the caller's job, once it has
 // decided how long to wait for the ones with a game running.
-func (h *hub) startDraining() { h.draining.Store(true) }
+func (h *hub) startDraining() {
+	h.mu.Lock()
+	h.draining.Store(true)
+	waiting := h.waiting
+	h.waiting = nil
+	h.mu.Unlock()
+
+	for _, s := range waiting {
+		s.send(errorMsg(codeServerRestarting))
+	}
+}
 
 // isDraining reports whether startDraining has been called, which is what
 // /readyz answers with.
@@ -399,10 +472,13 @@ func (h *hub) gameFinished() { h.liveGames.Add(-1) }
 
 // evict removes a finished room. Called by the room goroutine as it exits, so
 // a code is reusable the moment its game is done.
-func (h *hub) evict(code string) {
+func (h *hub) evict(r *room) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.rooms, code)
+	delete(h.rooms, r.code)
+	if h.roomsByAddr[r.addr]--; h.roomsByAddr[r.addr] <= 0 {
+		delete(h.roomsByAddr, r.addr)
+	}
 }
 
 // unusedCodeLocked draws a room code nobody holds. The caller holds h.mu.

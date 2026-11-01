@@ -1,8 +1,12 @@
 package wsapi
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,9 +71,26 @@ func TestPerIPConnectionCapRefusesBeforeUpgrade(t *testing.T) {
 	}
 }
 
+// TestPerIPConnectionCapDefaultsOnWithATrustedProxy: once the server can tell clients
+// apart, one of them cannot hold every slot unless an operator says it may.
+func TestPerIPConnectionCapDefaultsOnWithATrustedProxy(t *testing.T) {
+	_, url := newTestServer(t, Config{TrustedProxies: []string{"192.0.2.1"}})
+
+	for range defaultMaxConnectionsPerIP {
+		dial(t, url).hello("Người chơi")
+	}
+	_, resp, err := websocket.Dial(t.Context(), url+"/ws", nil)
+	if err == nil {
+		t.Fatal("a connection past the default cap was accepted")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("want 503 before the upgrade, got %v (err %v)", resp, err)
+	}
+}
+
 // TestPerIPConnectionCapIsOffByDefault: a zero MaxConnectionsPerIP must not
 // refuse anything — most players share an address behind one NAT egress, and
-// the cap defaults off for exactly that reason.
+// with no trusted proxy to tell them apart, the cap stays off.
 func TestPerIPConnectionCapIsOffByDefault(t *testing.T) {
 	_, url := newTestServer(t, Config{})
 
@@ -92,6 +113,118 @@ func TestPerIPConnectionCapReleasesOnDisconnect(t *testing.T) {
 
 	second := dial(t, url)
 	second.hello("Hai")
+}
+
+// TestHandshakeFloodIsRefusedBeforeTheUpgrade: connecting and closing at speed costs
+// a refused request, not a session.
+func TestHandshakeFloodIsRefusedBeforeTheUpgrade(t *testing.T) {
+	_, url := newTestServer(t, Config{})
+
+	for range 2 * handshakeBurst {
+		conn, resp, err := websocket.Dial(t.Context(), url+"/ws", nil)
+		if err == nil {
+			_ = conn.CloseNow()
+			continue
+		}
+		if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("want 429 from the limiter, got %v (err %v)", resp, err)
+		}
+		return
+	}
+	t.Errorf("%d handshakes in a burst were all accepted", 2*handshakeBurst)
+}
+
+// TestSeatlessConnectionIsClosedWhenIdle: answering pings is not playing, and one
+// address must not be able to hold slots by doing only that.
+func TestSeatlessConnectionIsClosedWhenIdle(t *testing.T) {
+	_, url := newTestServer(t, Config{}, func(s *Server) { s.hub.seatlessIdleFor = 200 * time.Millisecond })
+	c := dial(t, url)
+	c.hello("Người chơi")
+
+	if got := c.await("error").GetError().GetCode(); got != string(codeSessionIdle) {
+		t.Errorf("error code = %q, want session_idle", got)
+	}
+	if _, err := c.read(); err == nil {
+		t.Error("the connection stayed open after it was told it had been idle")
+	}
+}
+
+// TestSeatedOrQueuedConnectionIsNotClosedAsIdle: both of those have a reason to wait.
+func TestSeatedOrQueuedConnectionIsNotClosedAsIdle(t *testing.T) {
+	const window = 200 * time.Millisecond
+	_, url := newTestServer(t, Config{}, func(s *Server) { s.hub.seatlessIdleFor = window })
+
+	seated := dial(t, url)
+	seated.hello("Chủ phòng")
+	seated.createRoom()
+	seated.await("room_state")
+
+	queued := dial(t, url)
+	queued.hello("Khách")
+	queued.quickMatch()
+	queued.await("quick_match_status")
+
+	time.Sleep(3 * window)
+
+	seated.quietUntilPong("error")
+	queued.quietUntilPong("error")
+}
+
+// TestLiveRoomsPerAddressAreCapped: a solo room can be kept alive indefinitely, so the
+// rate limit alone cannot stop one address filling the room ceiling given time.
+func TestLiveRoomsPerAddressAreCapped(t *testing.T) {
+	h := handlerHub(t)
+	h.maxRooms = 2 * maxRoomsPerAddress
+
+	var rooms []*room
+	for range maxRoomsPerAddress {
+		r, err := h.newRegisteredRoom(roomModeLocal, "198.51.100.7")
+		if err != nil {
+			t.Fatalf("room %d of the allowance was refused: %v", len(rooms), err)
+		}
+		rooms = append(rooms, r)
+	}
+	if _, err := h.newRegisteredRoom(roomModeLocal, "198.51.100.7"); !errors.Is(err, errAddressFull) {
+		t.Fatalf("err = %v past the allowance, want errAddressFull", err)
+	}
+	if _, err := h.newRegisteredRoom(roomModeLocal, "198.51.100.8"); err != nil {
+		t.Errorf("another address was refused: %v", err)
+	}
+
+	rooms[0].cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := h.newRegisteredRoom(roomModeLocal, "198.51.100.7")
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("an evicted room did not release its address's slot: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestUntrustedForwardedRequestWarnsOnce: a proxy nobody declared puts every player on
+// one rate limit, and nothing else in the logs would say so.
+func TestUntrustedForwardedRequestWarnsOnce(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	s := &Server{}
+	for range 3 {
+		r := httptest.NewRequest(http.MethodGet, "/ws", nil)
+		r.RemoteAddr = "203.0.113.9:4000"
+		r.Header.Set("X-Forwarded-For", "198.51.100.7")
+		if got := s.clientIP(r); got != "203.0.113.9" {
+			t.Errorf("got %q, want the peer", got)
+		}
+	}
+	if n := strings.Count(logged.String(), "OANQUAN_TRUSTED_PROXIES"); n != 1 {
+		t.Errorf("warned %d times, want once: %s", n, logged.String())
+	}
 }
 
 // TestClosedSeatlessConnectionsAreNotRetained: such a connection can never be resumed,

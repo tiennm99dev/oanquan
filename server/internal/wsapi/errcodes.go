@@ -36,6 +36,7 @@ const (
 	codeRoomStartFailed         errCode = "room_start_failed"
 	codeServerFull              errCode = "server_full"
 	codeServerRestarting        errCode = "server_restarting"
+	codeSessionIdle             errCode = "session_idle"
 	codeSessionNotResumable     errCode = "session_not_resumable"
 	codeTooFast                 errCode = "too_fast"
 	codeTooManyAttempts         errCode = "too_many_attempts"
